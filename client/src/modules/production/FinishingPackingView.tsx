@@ -9,7 +9,10 @@ import {
 } from 'lucide-react';
 import { FinishingBatch, CartonPackingRecord } from '../../types/production';
 
-export const FinishingPackingView: React.FC = () => {
+import { emptySetup, productionPath } from './productionSetup';
+
+export const FinishingPackingView: React.FC<{ factoryId: string; canFinish: boolean; canPack: boolean }> = ({ factoryId, canFinish, canPack }) => {
+  const [setup, setSetup] = useState(emptySetup);
   const [batches, setBatches] = useState<FinishingBatch[]>([]);
   const [cartons, setCartons] = useState<CartonPackingRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -17,14 +20,13 @@ export const FinishingPackingView: React.FC = () => {
   // Modal State
   const [showPackModal, setShowPackModal] = useState(false);
   const [cartonNumber, setCartonNumber] = useState(`CTN-2026-${Date.now().toString().slice(-4)}`);
-  const [poNumber, setPoNumber] = useState('PO-2026-001');
-  const [buyerPo, setBuyerPo] = useState('HM-PO-99201');
-  const [styleNumber, setStyleNumber] = useState('TSH-2026-001');
-  const [color, setColor] = useState('White');
-  const [ratioS, setRatioS] = useState(10);
-  const [ratioM, setRatioM] = useState(20);
-  const [ratioL, setRatioL] = useState(20);
-  const [ratioXL, setRatioXL] = useState(10);
+  const [poNumber, setPoNumber] = useState('');
+  const [buyerPo, setBuyerPo] = useState('');
+  const [color, setColor] = useState('');
+  const [sizeRatio, setSizeRatio] = useState<Record<string, number>>({});
+  const selectedOrder = setup.orders.find(order => order.poNumber === poNumber);
+  const colors = [...new Set(selectedOrder?.colorSizeBreakdown.map(row => row.color))];
+  const sizes = [...new Set(selectedOrder?.colorSizeBreakdown.filter(row => row.color === color).map(row => row.size))];
   const [grossWeightKg, setGrossWeightKg] = useState(13.9);
   const [netWeightKg, setNetWeightKg] = useState(12.6);
   const [cartonDimensionsCm, setCartonDimensionsCm] = useState('60 x 40 x 30');
@@ -34,11 +36,13 @@ export const FinishingPackingView: React.FC = () => {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
-      const [finRes, ctnRes] = await Promise.all([
-        fetch('/api/v1/production/finishing', { headers }).then(r => r.json()),
-        fetch('/api/v1/production/packing', { headers }).then(r => r.json())
+      const [setupRes, finRes, ctnRes] = await Promise.all([
+        fetch(productionPath(factoryId, 'setup'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'finishing'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'packing'), { headers }).then(r => r.json())
       ]);
 
+      if (setupRes.success) setSetup(setupRes.data);
       if (finRes.success) setBatches(finRes.data);
       if (ctnRes.success) setCartons(ctnRes.data);
     } catch (err) {
@@ -50,12 +54,12 @@ export const FinishingPackingView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
   const handleAdvanceStage = async (batchId: string, stage: string) => {
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch(`/api/v1/production/finishing/${batchId}/stage`, {
+      const res = await fetch(productionPath(factoryId, `finishing/${batchId}/stage`), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -79,7 +83,7 @@ export const FinishingPackingView: React.FC = () => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/production/packing', {
+      const res = await fetch(productionPath(factoryId, 'packing'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -88,15 +92,9 @@ export const FinishingPackingView: React.FC = () => {
         body: JSON.stringify({
           cartonNumber,
           poNumber,
-          buyerPo,
-          styleNumber,
+          buyerPo: buyerPo || undefined,
           color,
-          sizeRatio: {
-            S: Number(ratioS),
-            M: Number(ratioM),
-            L: Number(ratioL),
-            XL: Number(ratioXL)
-          },
+          sizeRatio: Object.fromEntries(sizes.map(size => [size, sizeRatio[size] ?? 0])),
           grossWeightKg: Number(grossWeightKg),
           netWeightKg: Number(netWeightKg),
           cartonDimensionsCm
@@ -143,6 +141,7 @@ export const FinishingPackingView: React.FC = () => {
 
         <button
           onClick={() => setShowPackModal(true)}
+          disabled={!canPack || !setup.orders.length}
           className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow-lg shadow-emerald-600/20 transition cursor-pointer shrink-0"
         >
           <Plus className="h-4 w-4" />
@@ -200,6 +199,7 @@ export const FinishingPackingView: React.FC = () => {
                         <span>{batch.threadTrimmedPcs} / {total} pcs</span>
                         <button 
                           onClick={() => handleAdvanceStage(batch.id, 'threadTrimmedPcs')}
+                          disabled={!canFinish}
                           className="text-indigo-400 hover:text-indigo-300 cursor-pointer font-semibold"
                         >
                           +50 pcs
@@ -220,6 +220,7 @@ export const FinishingPackingView: React.FC = () => {
                         <span>{batch.steamIronedPcs} / {total} pcs</span>
                         <button 
                           onClick={() => handleAdvanceStage(batch.id, 'steamIronedPcs')}
+                          disabled={!canFinish}
                           className="text-indigo-400 hover:text-indigo-300 cursor-pointer font-semibold"
                         >
                           +50 pcs
@@ -243,6 +244,7 @@ export const FinishingPackingView: React.FC = () => {
                         <span>{batch.metalDetectedPcs} / {total} pcs</span>
                         <button 
                           onClick={() => handleAdvanceStage(batch.id, 'metalDetectedPcs')}
+                          disabled={!canFinish}
                           className="text-emerald-400 hover:text-emerald-300 cursor-pointer font-semibold"
                         >
                           +50 pcs
@@ -263,6 +265,7 @@ export const FinishingPackingView: React.FC = () => {
                         <span>{batch.polybaggedPcs} / {total} pcs</span>
                         <button 
                           onClick={() => handleAdvanceStage(batch.id, 'polybaggedPcs')}
+                          disabled={!canFinish}
                           className="text-emerald-400 hover:text-emerald-300 cursor-pointer font-semibold"
                         >
                           +50 pcs
@@ -388,87 +391,30 @@ export const FinishingPackingView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-300">Internal PO</label>
-                  <input
-                    type="text"
-                    required
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-300">Style Number</label>
-                  <input
-                    type="text"
-                    required
-                    value={styleNumber}
-                    onChange={(e) => setStyleNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-300">Color</label>
-                  <input
-                    type="text"
-                    required
-                    value={color}
-                    onChange={(e) => setColor(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="text-xs font-medium text-slate-300">Internal PO
+                  <select required value={poNumber} onChange={e => { setPoNumber(e.target.value); setColor(''); setSizeRatio({}); }}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                    <option value="">Select a buyer PO</option>
+                    {setup.orders.map(order => <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.styleNumber}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-300">Color
+                  <select required value={color} onChange={e => { setColor(e.target.value); setSizeRatio({}); }}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                    <option value="">Select a color</option>
+                    {colors.map(value => <option key={value}>{value}</option>)}
+                  </select>
+                </label>
               </div>
-
-              <div className="p-3 bg-slate-800/40 rounded-xl border border-slate-800 space-y-2">
-                <span className="text-[11px] font-bold text-slate-400 uppercase">Ratio Pack by Size (Pcs)</span>
-                <div className="grid grid-cols-4 gap-2">
-                  <div>
-                    <label className="text-[10px] text-slate-400">Size S</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={ratioS}
-                      onChange={(e) => setRatioS(Number(e.target.value))}
-                      className="mt-0.5 w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400">Size M</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={ratioM}
-                      onChange={(e) => setRatioM(Number(e.target.value))}
-                      className="mt-0.5 w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400">Size L</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={ratioL}
-                      onChange={(e) => setRatioL(Number(e.target.value))}
-                      className="mt-0.5 w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400">Size XL</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={ratioXL}
-                      onChange={(e) => setRatioXL(Number(e.target.value))}
-                      className="mt-0.5 w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-xs text-white font-mono"
-                    />
-                  </div>
-                </div>
-                <div className="text-right text-xs font-mono text-emerald-400 font-bold pt-1">
-                  Total: {Number(ratioS) + Number(ratioM) + Number(ratioL) + Number(ratioXL)} pcs / carton
-                </div>
-              </div>
+              {sizes.length > 0 && <fieldset className="grid grid-cols-3 gap-2 text-xs text-slate-300">
+                <legend className="mb-1 font-semibold">Pieces per size</legend>
+                {sizes.map(size => <label key={size}>{size}
+                  <input type="number" min={0} step={1} value={sizeRatio[size] ?? 0}
+                    className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 text-white"
+                    onChange={e => setSizeRatio(current => ({ ...current, [size]: Number(e.target.value) }))} />
+                </label>)}
+              </fieldset>}
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
@@ -514,7 +460,7 @@ export const FinishingPackingView: React.FC = () => {
                   type="submit"
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold rounded-lg shadow cursor-pointer"
                 >
-                  Confirm & Print Carton Barcode
+                  Save carton
                 </button>
               </div>
             </form>

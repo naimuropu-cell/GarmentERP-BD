@@ -91,10 +91,7 @@ export const DEMO_PROFILES: Record<SystemRoleCode, { email: string; pass: string
 };
 
 class ApiService {
-  private token: string | null = localStorage.getItem('garment_access_token');
-
   public setToken(token: string | null) {
-    this.token = token;
     if (token) {
       localStorage.setItem('garment_access_token', token);
     } else {
@@ -103,13 +100,14 @@ class ApiService {
   }
 
   public getToken() {
-    return this.token;
+    return localStorage.getItem('garment_access_token');
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<{ success: boolean; data?: T; error?: any }> {
+  public async request<T>(endpoint: string, options: RequestInit = {}): Promise<{ success: boolean; data?: T; error?: any }> {
+    const token = this.getToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {})
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
     };
 
     try {
@@ -123,7 +121,7 @@ class ApiService {
       const data = await res.json();
       return data;
     } catch (err: any) {
-      console.warn(`Live API unavailable at ${endpoint}, utilizing cached/simulated response.`, err);
+      if (!options.signal?.aborted) console.warn(`API unavailable at ${endpoint}.`, err);
       return { success: false, error: { message: err.message } };
     }
   }

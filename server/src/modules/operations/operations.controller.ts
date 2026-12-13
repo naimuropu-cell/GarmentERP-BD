@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import { AuthenticatedRequest, canAccessFactory } from '../../middleware/auth';
 import { z } from 'zod';
+import { payrollPeriod } from '../../services/payrollPeriod';
 import { store } from '../../services/store';
 
 // ==========================================
@@ -21,7 +23,7 @@ const CreateEmployeeSchema = z.object({
 
 const RecordAttendanceSchema = z.object({
   employeeId: z.string().min(1, 'Employee ID is required'),
-  date: z.string().min(1, 'Date is required'),
+  date: z.string().date(),
   checkIn: z.string().min(1, 'Check-in time is required'),
   checkOut: z.string().min(1, 'Check-out time is required'),
   status: z.enum(['PRESENT', 'LATE', 'ABSENT', 'ON_LEAVE']),
@@ -81,12 +83,17 @@ const CreateComplianceAuditSchema = z.object({
 // ==========================================
 // 2. HR & Payroll Controllers
 // ==========================================
-export const getEmployees = (req: Request, res: Response) => {
-  const employees = store.getAllEmployees();
+function employeeIdsFor(req: AuthenticatedRequest): Set<string> {
+  return new Set(store.getAllEmployees()
+    .filter(employee => canAccessFactory(req.user, employee.factoryId)).map(employee => employee.id));
+}
+
+export const getEmployees = (req: AuthenticatedRequest, res: Response) => {
+  const employees = store.getAllEmployees().filter(employee => canAccessFactory(req.user, employee.factoryId));
   return res.json({ success: true, data: employees });
 };
 
-export const createEmployee = (req: Request, res: Response) => {
+export const createEmployee = (req: AuthenticatedRequest, res: Response) => {
   const parsed = CreateEmployeeSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -95,16 +102,20 @@ export const createEmployee = (req: Request, res: Response) => {
     });
   }
 
+  if (!store.getFactoryById(parsed.data.factoryId) || !canAccessFactory(req.user, parsed.data.factoryId)) {
+    return res.status(404).json({ success: false, error: { message: 'Factory not found.' } });
+  }
   const employee = store.createEmployee(parsed.data);
   return res.status(201).json({ success: true, data: employee });
 };
 
-export const getAttendance = (req: Request, res: Response) => {
-  const attendance = store.getAllAttendance();
+export const getAttendance = (req: AuthenticatedRequest, res: Response) => {
+  const employeeIds = employeeIdsFor(req);
+  const attendance = store.getAllAttendance().filter(record => employeeIds.has(record.employeeId));
   return res.json({ success: true, data: attendance });
 };
 
-export const recordAttendance = (req: Request, res: Response) => {
+export const recordAttendance = (req: AuthenticatedRequest, res: Response) => {
   const parsed = RecordAttendanceSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -113,25 +124,29 @@ export const recordAttendance = (req: Request, res: Response) => {
     });
   }
 
+  if (!employeeIdsFor(req).has(parsed.data.employeeId)) {
+    return res.status(404).json({ success: false, error: { message: 'Employee not found.' } });
+  }
   const record = store.recordAttendance(parsed.data);
   return res.status(201).json({ success: true, data: record });
 };
 
-export const getPayroll = (req: Request, res: Response) => {
-  const payroll = store.getAllPayroll();
+export const getPayroll = (req: AuthenticatedRequest, res: Response) => {
+  const employeeIds = employeeIdsFor(req);
+  const payroll = store.getAllPayroll().filter(record => employeeIds.has(record.employeeId));
   return res.json({ success: true, data: payroll });
 };
 
-export const calculateMonthlyPayroll = (req: Request, res: Response) => {
+export const calculateMonthlyPayroll = (req: AuthenticatedRequest, res: Response) => {
   const { monthYear } = req.body;
-  if (!monthYear) {
+  if (!payrollPeriod(monthYear)) {
     return res.status(400).json({
       success: false,
-      error: { message: "monthYear parameter is required (e.g. 'July 2026')" }
+      error: { message: "Enter a payroll period as YYYY-MM or a full month and year" }
     });
   }
 
-  const records = store.calculateMonthlyPayroll(monthYear);
+  const records = store.calculateMonthlyPayroll(monthYear, employeeIdsFor(req));
   return res.status(201).json({ success: true, data: records });
 };
 

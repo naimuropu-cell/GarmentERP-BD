@@ -1,411 +1,243 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
+import { z } from 'zod';
 import { AuthenticatedRequest } from '../../middleware/auth';
 import { store } from '../../services/store';
+import { factoryForBin, factoryForRelaxation, productionScope } from './productionScope';
+
+const text = z.string().trim().min(1).max(150);
+const pieceCount = z.coerce.number().int().min(0).max(10000000);
+const relaxationSchema = z.object({
+  factoryId: text.optional(),
+  rollNumber: text,
+  fabricLot: text,
+  fabricType: text,
+  color: text.default('White'),
+  weightGsm: z.coerce.number().finite().positive().max(3000).default(180),
+  rollLengthMeters: z.coerce.number().finite().positive().max(100000).default(100),
+  warehouseBin: text,
+  durationHours: z.coerce.number().finite().positive().max(240).default(24),
+  notes: z.string().trim().max(1000).optional()
+});
+const cutSchema = z.object({
+  cutNumber: text,
+  poId: text.optional(),
+  poNumber: text,
+  styleNumber: text.optional(),
+  cuttingTableId: text.optional(),
+  markerLengthMeters: z.coerce.number().finite().positive().default(8),
+  pliesCount: pieceCount.positive().default(80),
+  markerEfficiencyPercent: z.coerce.number().finite().min(0).max(100).default(88.5),
+  colorSizeBreakdown: z.array(z.object({
+    color: text, size: text, plannedPcs: pieceCount.positive(), actualCutPcs: pieceCount.optional()
+  })).min(1).max(100)
+});
+const sewingSchema = z.object({
+  lineId: text,
+  poNumber: text,
+  styleNumber: text.optional(),
+  hourSlot: text,
+  targetQty: pieceCount.positive(),
+  actualQty: pieceCount,
+  rejectedQty: pieceCount.default(0),
+  operatorCount: pieceCount,
+  helperCount: pieceCount.default(0),
+  smv: z.coerce.number().finite().positive()
+});
+const finishingSchema = z.object({
+  stage: z.enum(['threadTrimmedPcs', 'steamIronedPcs', 'metalDetectedPcs', 'polybaggedPcs']),
+  quantity: pieceCount.positive()
+});
+const cartonSchema = z.object({
+  cartonNumber: text,
+  poNumber: text,
+  buyerPo: text.optional(),
+  styleNumber: text.optional(),
+  color: text,
+  sizeRatio: z.record(text, pieceCount),
+  grossWeightKg: z.coerce.number().finite().positive(),
+  netWeightKg: z.coerce.number().finite().positive(),
+  cartonDimensionsCm: text.regex(/^\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?$/i),
+  barcode: text.optional()
+});
+
+function fail(res: Response, status: number, message: string) {
+  return res.status(status).json({ success: false, error: { message } });
+}
+
+function list<T>(res: Response, data: T[]) {
+  return res.json({ success: true, data, count: data.length });
+}
 
 export class ProductionController {
-  // ==========================================
-  // 1. Fabric Relaxation Tracking (24h Countdown)
-  // ==========================================
-  public static getFabricRelaxations(req: Request, res: Response) {
-    try {
-      const records = store.getAllFabricRelaxations();
-      return res.status(200).json({
-        success: true,
-        data: records,
-        count: records.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
-  }
-
-  public static startFabricRelaxation(req: Request, res: Response) {
-    try {
-      const { rollNumber, fabricLot, fabricType, color, weightGsm, rollLengthMeters, warehouseBin, durationHours, notes } = req.body;
-
-      if (!rollNumber || !fabricLot || !fabricType) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Roll number, fabric lot, and fabric type are required.' }
-        });
+  public static getSetup(req: AuthenticatedRequest, res: Response) {
+    const scope = productionScope(req);
+    return res.json({
+      success: true,
+      data: {
+        orders: [...scope.ordersByNumber.values()].filter(order => !['DRAFT', 'SUBMITTED', 'CANCELLED', 'COMPLETED', 'SHIPPED'].includes(order.status))
+          .map(({ id, poNumber, factoryId, styleNumber, styleName, colorSizeBreakdown }) =>
+            ({ id, poNumber, factoryId, styleNumber, styleName, colorSizeBreakdown })),
+        cuttingTables: scope.lines.filter(item => item.type === 'CUTTING' && item.line.isActive)
+          .map(({ factoryId, line }) => ({ factoryId, id: line.id, name: line.lineNumber })),
+        bins: scope.factories.flatMap(factory => factory.warehouses.flatMap(warehouse =>
+          warehouse.binLocations.map(bin => ({ factoryId: factory.id, code: bin.binCode, name: warehouse.name }))))
       }
-
-      const authReq = req as AuthenticatedRequest;
-      const record = store.startFabricRelaxation({
-        rollNumber,
-        fabricLot,
-        fabricType,
-        color: color || 'White',
-        weightGsm: Number(weightGsm) || 180,
-        rollLengthMeters: Number(rollLengthMeters) || 100,
-        warehouseBin: warehouseBin || 'RACK-01',
-        startTime: new Date().toISOString(),
-        durationHours: Number(durationHours) || 24,
-        inspectedBy: authReq.user?.fullName || 'Cutting Master',
-        notes: notes || '24h tension relaxation before spreading lay'
-      });
-
-      return res.status(201).json({
-        success: true,
-        data: record,
-        message: `Fabric roll ${record.rollNumber} entered 24h relaxation cycle.`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+    });
   }
 
-  public static completeFabricRelaxation(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const record = store.completeFabricRelaxation(id);
-      if (!record) {
-        return res.status(404).json({
-          success: false,
-          error: { code: 'NOT_FOUND', message: `Relaxation record ${id} not found.` }
-        });
-      }
-
-      return res.status(200).json({
-        success: true,
-        data: record,
-        message: `Fabric roll ${record.rollNumber} relaxation verified and certified READY FOR CUT.`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getFabricRelaxations(req: AuthenticatedRequest, res: Response) {
+    const scope = productionScope(req);
+    return list(res, store.getAllFabricRelaxations().filter(record =>
+      scope.factoriesById.has(factoryForRelaxation(record) ?? '')));
   }
 
-  // ==========================================
-  // 2. Cut Orders & Bundles
-  // ==========================================
-  public static getCutOrders(req: Request, res: Response) {
-    try {
-      const orders = store.getAllCutOrders();
-      return res.status(200).json({
-        success: true,
-        data: orders,
-        count: orders.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static startFabricRelaxation(req: AuthenticatedRequest, res: Response) {
+    const parsed = relaxationSchema.safeParse(req.body);
+    if (!parsed.success) return fail(res, 400, 'Enter a roll, fabric lot, fabric type and valid relaxation settings.');
+    const factoryId = parsed.data.factoryId ?? factoryForBin(parsed.data.warehouseBin);
+    const factory = productionScope(req).factoriesById.get(factoryId ?? '');
+    if (!factory?.warehouses.some(warehouse => warehouse.binLocations.some(bin => bin.binCode === parsed.data.warehouseBin))) {
+      return fail(res, 404, 'Select a warehouse bin in your assigned factory.');
     }
+    const data = store.startFabricRelaxation({
+      ...parsed.data, factoryId: factory.id, startTime: new Date().toISOString(), inspectedBy: req.user!.fullName
+    });
+    return res.status(201).json({ success: true, data });
   }
 
-  public static getCutOrderById(req: Request, res: Response) {
-    try {
-      const order = store.getCutOrderById(req.params.id);
-      if (!order) {
-        return res.status(404).json({
-          success: false,
-          error: { code: 'NOT_FOUND', message: `Cut order ${req.params.id} not found.` }
-        });
-      }
-      return res.status(200).json({
-        success: true,
-        data: order
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static completeFabricRelaxation(req: AuthenticatedRequest, res: Response) {
+    const record = store.getAllFabricRelaxations().find(item => item.id === req.params.id);
+    if (!record || !productionScope(req).factoriesById.has(factoryForRelaxation(record) ?? '')) {
+      return fail(res, 404, 'Relaxation record not found.');
     }
+    return res.json({ success: true, data: store.completeFabricRelaxation(record.id) });
   }
 
-  public static createCutOrder(req: Request, res: Response) {
-    try {
-      const { cutNumber, poId, poNumber, buyerName, styleId, styleNumber, styleName, markerLengthMeters, pliesCount, markerEfficiencyPercent, colorSizeBreakdown, cuttingTableId, cuttingTableName } = req.body;
-
-      if (!cutNumber || !poNumber || !styleNumber || !colorSizeBreakdown || !Array.isArray(colorSizeBreakdown)) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Cut number, PO number, style number, and color-size matrix are required.' }
-        });
-      }
-
-      const totalPlanned = colorSizeBreakdown.reduce((sum: number, cs: any) => sum + Number(cs.plannedPcs || 0), 0);
-      const totalCut = colorSizeBreakdown.reduce((sum: number, cs: any) => sum + Number(cs.actualCutPcs || cs.plannedPcs || 0), 0);
-
-      const authReq = req as AuthenticatedRequest;
-      const newOrder = store.createCutOrder({
-        cutNumber,
-        poId: poId || 'po-2026-001',
-        poNumber,
-        buyerName: buyerName || 'Export Buyer',
-        styleId: styleId || 'stl-polo-01',
-        styleNumber,
-        styleName: styleName || 'Polo Shirt',
-        markerLengthMeters: Number(markerLengthMeters) || 8.0,
-        pliesCount: Number(pliesCount) || 80,
-        markerEfficiencyPercent: Number(markerEfficiencyPercent) || 88.5,
-        totalPlannedPcs: totalPlanned,
-        totalCutPcs: totalCut,
-        cuttingTableId: cuttingTableId || 'line-cut-1',
-        cuttingTableName: cuttingTableName || 'Cut Table 01 (Gerber Spreader)',
-        status: 'PLANNED',
-        colorSizeBreakdown: colorSizeBreakdown.map((cs: any) => ({
-          color: cs.color,
-          size: cs.size,
-          plannedPcs: Number(cs.plannedPcs),
-          actualCutPcs: Number(cs.actualCutPcs || cs.plannedPcs)
-        })),
-        cuttingSupervisor: authReq.user?.fullName || 'CAD & Cutting Master'
-      });
-
-      return res.status(201).json({
-        success: true,
-        data: newOrder,
-        message: `Cut order ${newOrder.cutNumber} created for ${newOrder.totalPlannedPcs} pcs.`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getCutOrders(req: AuthenticatedRequest, res: Response) {
+    return list(res, store.getAllCutOrders().filter(productionScope(req).matchesCut));
   }
 
-  public static generateBundles(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const bundleSize = Number(req.body.bundleSize) || 250;
-
-      const bundles = store.generateBundlesForCutOrder(id, bundleSize);
-
-      return res.status(201).json({
-        success: true,
-        data: bundles,
-        count: bundles.length,
-        message: `Successfully generated ${bundles.length} QR/Barcode bundle tickets for Cut Order.`
-      });
-    } catch (err: any) {
-      return res.status(400).json({
-        success: false,
-        error: { code: 'BUNDLE_GENERATION_FAILED', message: err.message }
-      });
-    }
+  public static getCutOrderById(req: AuthenticatedRequest, res: Response) {
+    const data = store.getCutOrderById(req.params.id);
+    if (!data || !productionScope(req).matchesCut(data)) return fail(res, 404, 'Cut order not found.');
+    return res.json({ success: true, data });
   }
 
-  public static getBundles(req: Request, res: Response) {
-    try {
-      const bundles = store.getAllBundles();
-      return res.status(200).json({
-        success: true,
-        data: bundles,
-        count: bundles.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static createCutOrder(req: AuthenticatedRequest, res: Response) {
+    const parsed = cutSchema.safeParse(req.body);
+    if (!parsed.success) return fail(res, 400, 'Enter the cut number, buyer PO, marker settings and valid color and size quantities.');
+    const scope = productionScope(req);
+    const input = parsed.data;
+    const po = scope.ordersByNumber.get(input.poNumber);
+    if (!po) return fail(res, 404, 'Buyer order not found.');
+    const table = input.cuttingTableId ? scope.linesById.get(input.cuttingTableId) :
+      scope.lines.find(item => item.type === 'CUTTING' && item.factoryId === po.factoryId && item.line.isActive);
+    if (table?.factoryId !== po.factoryId || table.type !== 'CUTTING' || !table.line.isActive) {
+      return fail(res, 404, 'Choose an active cutting table in the buyer order’s factory.');
     }
+    if ((input.poId && input.poId !== po.id) || (input.styleNumber && input.styleNumber !== po.styleNumber)) {
+      return fail(res, 400, 'The order and style references must match the buyer PO.');
+    }
+    if (store.getAllCutOrders().some(order => order.cutNumber === input.cutNumber)) {
+      return fail(res, 409, 'This cut number already exists.');
+    }
+    const colorSizeBreakdown = input.colorSizeBreakdown.map(row => ({ ...row, actualCutPcs: row.actualCutPcs ?? row.plannedPcs }));
+    const data = store.createCutOrder({
+      ...input, poId: po.id, buyerName: po.buyerName, styleId: po.styleId, styleNumber: po.styleNumber,
+      styleName: po.styleName, cuttingTableId: table.line.id, cuttingTableName: table.line.lineNumber,
+      totalPlannedPcs: colorSizeBreakdown.reduce((sum, row) => sum + row.plannedPcs, 0),
+      totalCutPcs: colorSizeBreakdown.reduce((sum, row) => sum + row.actualCutPcs, 0),
+      status: 'PLANNED', colorSizeBreakdown, cuttingSupervisor: req.user!.fullName
+    });
+    return res.status(201).json({ success: true, data });
   }
 
-  // ==========================================
-  // 3. Sewing Floor Monitoring & Hourly Tracking
-  // ==========================================
-  public static getSewingHourly(req: Request, res: Response) {
-    try {
-      const lineId = req.query.lineId as string | undefined;
-      const outputs = store.getAllSewingOutputs(lineId);
-      return res.status(200).json({
-        success: true,
-        data: outputs,
-        count: outputs.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static generateBundles(req: AuthenticatedRequest, res: Response) {
+    const data = store.getCutOrderById(req.params.id);
+    if (!data || !productionScope(req).matchesCut(data)) return fail(res, 404, 'Cut order not found.');
+    const size = pieceCount.positive().default(250).safeParse(req.body?.bundleSize);
+    if (!size.success || data.colorSizeBreakdown.reduce((sum, row) => sum + Math.ceil(row.actualCutPcs / (size.data || 1)), 0) > 5000) {
+      return fail(res, 400, 'Enter a bundle size that creates up to 5,000 bundles per cut order.');
     }
+    const status = data.bundles.length ? 200 : 201;
+    const bundles = store.generateBundlesForCutOrder(data.id, size.data);
+    return res.status(status).json({ success: true, data: bundles, count: bundles.length });
   }
 
-  public static recordSewingHourly(req: Request, res: Response) {
-    try {
-      const { lineId, lineNumber, hourSlot, styleNumber, poNumber, targetQty, actualQty, rejectedQty, operatorCount, helperCount, smv } = req.body;
-
-      if (!lineId || !hourSlot || actualQty === undefined) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Line ID, hour slot, and actual output quantity are required.' }
-        });
-      }
-
-      const tQty = Number(targetQty) || 120;
-      const aQty = Number(actualQty);
-      const eff = tQty > 0 ? Number(((aQty / tQty) * 100).toFixed(1)) : 100.0;
-
-      const authReq = req as AuthenticatedRequest;
-      const log = store.recordSewingHourlyOutput({
-        lineId,
-        lineNumber: lineNumber || 'Sewing Line 01',
-        date: new Date().toISOString().split('T')[0],
-        hourSlot,
-        styleNumber: styleNumber || 'TSH-2026-001',
-        poNumber: poNumber || 'PO-2026-001',
-        targetQty: tQty,
-        actualQty: aQty,
-        rejectedQty: Number(rejectedQty) || 0,
-        efficiencyPercent: eff,
-        operatorCount: Number(operatorCount) || 38,
-        helperCount: Number(helperCount) || 10,
-        smv: Number(smv) || 14.5,
-        recordedBy: authReq.user?.fullName || 'Line Supervisor'
-      });
-
-      return res.status(201).json({
-        success: true,
-        data: log,
-        message: `Hourly output for ${log.lineNumber} (${log.hourSlot}) recorded: ${log.actualQty} pcs (${log.efficiencyPercent}% efficiency).`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getBundles(req: AuthenticatedRequest, res: Response) {
+    const visible = new Set(store.getAllCutOrders().filter(productionScope(req).matchesCut)
+      .map(cut => JSON.stringify([cut.cutNumber, cut.poNumber])));
+    return list(res, store.getAllBundles().filter(bundle => visible.has(JSON.stringify([bundle.cutNumber, bundle.poNumber]))));
   }
 
-  public static getSewingLinesSummary(req: Request, res: Response) {
-    try {
-      const summaries = store.getSewingLinesSummary();
-      return res.status(200).json({
-        success: true,
-        data: summaries,
-        count: summaries.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getSewingHourly(req: AuthenticatedRequest, res: Response) {
+    const lineId = typeof req.query.lineId === 'string' ? req.query.lineId : undefined;
+    return list(res, store.getAllSewingOutputs(lineId).filter(productionScope(req).matchesSewing));
   }
 
-  // ==========================================
-  // 4. Finishing & Packaging
-  // ==========================================
-  public static getFinishingBatches(req: Request, res: Response) {
-    try {
-      const batches = store.getAllFinishingBatches();
-      return res.status(200).json({
-        success: true,
-        data: batches,
-        count: batches.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static recordSewingHourly(req: AuthenticatedRequest, res: Response) {
+    const parsed = sewingSchema.safeParse(req.body);
+    if (!parsed.success) return fail(res, 400, 'Enter a buyer PO, sewing line, hour, and valid output figures.');
+    const input = parsed.data;
+    const scope = productionScope(req);
+    const po = scope.ordersByNumber.get(input.poNumber);
+    const line = scope.linesById.get(input.lineId);
+    if (!po || line?.factoryId !== po.factoryId || line.type !== 'SEWING' || !line.line.isActive) {
+      return fail(res, 404, 'Choose a buyer PO and active sewing line in the same factory.');
     }
+    if ((input.styleNumber && input.styleNumber !== po.styleNumber) || input.rejectedQty > input.actualQty) {
+      return fail(res, 400, 'Check the buyer order’s style and rejected quantity.');
+    }
+    const data = store.recordSewingHourlyOutput({
+      ...input, date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date()),
+      lineNumber: line.line.lineNumber, styleNumber: po.styleNumber, recordedBy: req.user!.fullName,
+      efficiencyPercent: Number((100 * input.actualQty / input.targetQty).toFixed(1))
+    });
+    return res.status(201).json({ success: true, data });
   }
 
-  public static updateFinishingStage(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const { stage, quantity } = req.body;
-
-      if (!stage || !quantity || Number(quantity) <= 0) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Finishing stage and valid quantity are required.' }
-        });
-      }
-
-      const updated = store.updateFinishingStage(id, stage, Number(quantity));
-      if (!updated) {
-        return res.status(404).json({
-          success: false,
-          error: { code: 'NOT_FOUND', message: `Finishing batch ${id} not found.` }
-        });
-      }
-
-      return res.status(200).json({
-        success: true,
-        data: updated,
-        message: `Finishing batch ${updated.batchNumber} updated at stage ${stage}.`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getSewingLinesSummary(req: AuthenticatedRequest, res: Response) {
+    const scope = productionScope(req);
+    const lines = scope.lines.filter(item => item.type === 'SEWING' && item.line.isActive).map(item => item.line);
+    return list(res, store.getSewingLinesSummary(lines, store.getAllSewingOutputs().filter(scope.matchesSewing)));
   }
 
-  public static getCartonRecords(req: Request, res: Response) {
-    try {
-      const cartons = store.getAllCartonRecords();
-      return res.status(200).json({
-        success: true,
-        data: cartons,
-        count: cartons.length
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
-    }
+  public static getFinishingBatches(req: AuthenticatedRequest, res: Response) {
+    const scope = productionScope(req);
+    return list(res, store.getAllFinishingBatches().filter(batch => scope.ordersByNumber.has(batch.poNumber)));
   }
 
-  public static createCartonRecord(req: Request, res: Response) {
-    try {
-      const { cartonNumber, poNumber, buyerPo, styleNumber, color, sizeRatio, grossWeightKg, netWeightKg, cartonDimensionsCm, barcode } = req.body;
+  public static updateFinishingStage(req: AuthenticatedRequest, res: Response) {
+    const batch = store.getAllFinishingBatches().find(record => record.id === req.params.id);
+    if (!batch || !productionScope(req).ordersByNumber.has(batch.poNumber)) return fail(res, 404, 'Finishing batch not found.');
+    const parsed = finishingSchema.safeParse(req.body);
+    if (!parsed.success) return fail(res, 400, 'Select a valid finishing stage and enter the piece count.');
+    return res.json({ success: true, data: store.updateFinishingStage(batch.id, parsed.data.stage, parsed.data.quantity) });
+  }
 
-      if (!cartonNumber || !poNumber || !sizeRatio) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'VALIDATION_FAILED', message: 'Carton number, PO reference, and size ratio are required.' }
-        });
-      }
+  public static getCartonRecords(req: AuthenticatedRequest, res: Response) {
+    const scope = productionScope(req);
+    return list(res, store.getAllCartonRecords().filter(carton => scope.ordersByNumber.has(carton.poNumber)));
+  }
 
-      const totalPcs = Object.values(sizeRatio as Record<string, number>).reduce((sum: number, qty: number) => sum + Number(qty), 0);
-
-      const authReq = req as AuthenticatedRequest;
-      const carton = store.createCartonRecord({
-        cartonNumber,
-        poNumber,
-        buyerPo: buyerPo || 'BUYER-PO-991',
-        styleNumber: styleNumber || 'TSH-2026-001',
-        color: color || 'White',
-        sizeRatio,
-        totalPcsPerCarton: totalPcs,
-        grossWeightKg: Number(grossWeightKg) || 14.0,
-        netWeightKg: Number(netWeightKg) || 12.8,
-        cartonDimensionsCm: cartonDimensionsCm || '60 x 40 x 30',
-        barcode: barcode || `BC-CTN-${Date.now()}`,
-        cbm: 0.072,
-        packedBy: authReq.user?.fullName || 'Packing Supervisor',
-        status: 'READY_FOR_SHIPMENT'
-      });
-
-      return res.status(201).json({
-        success: true,
-        data: carton,
-        message: `Carton ${carton.cartonNumber} packed with ratio assortment (${carton.totalPcsPerCarton} pcs).`
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: err.message }
-      });
+  public static createCartonRecord(req: AuthenticatedRequest, res: Response) {
+    const parsed = cartonSchema.safeParse(req.body);
+    if (!parsed.success) return fail(res, 400, 'Enter a carton number, buyer PO, assortment, weights and carton dimensions.');
+    const input = parsed.data;
+    const po = productionScope(req).ordersByNumber.get(input.poNumber);
+    if (!po) return fail(res, 404, 'Buyer order not found.');
+    const totalPcsPerCarton = Object.values(input.sizeRatio).reduce((sum, quantity) => sum + quantity, 0);
+    const dimensions = input.cartonDimensionsCm.toLowerCase().split(/[x×]/).map(Number);
+    if ((input.styleNumber && input.styleNumber !== po.styleNumber) || !totalPcsPerCarton ||
+        input.netWeightKg > input.grossWeightKg || dimensions.some(value => value <= 0 || !Number.isFinite(value))) {
+      return fail(res, 400, 'Check the style, carton quantities, weights and dimensions.');
     }
+    const [length, width, height] = dimensions;
+    const data = store.createCartonRecord({
+      ...input, buyerPo: input.buyerPo ?? po.poNumber, styleNumber: po.styleNumber,
+      totalPcsPerCarton, barcode: input.barcode ?? `BC-${input.cartonNumber}`,
+      cbm: length * width * height / 1000000, status: 'READY_FOR_SHIPMENT', packedBy: req.user!.fullName
+    });
+    return res.status(201).json({ success: true, data });
   }
 }

@@ -1,6 +1,7 @@
 export type FourPointPenaltyGrade = 'FIRST_QUALITY_PASS' | 'WARNING_ACCEPTABLE' | 'REJECTED';
 
 export interface Fabric4PointInspection {
+  factoryId?: string;
   id: string;
   rollNumber: string;
   fabricLot: string;
@@ -102,6 +103,8 @@ export interface AqlSamplingInspection {
   id: string;
   certificateNumber: string;
   poNumber: string;
+  lotReference?: string;
+  samplingPlanReference?: string;
   buyerPo: string;
   buyerName: string;
   styleNumber: string;

@@ -103,21 +103,26 @@ async function runTests() {
   );
 
   // 7. Organization Hierarchy
-  const orgRes = await makeRequest('GET', '/api/v1/organization/hierarchy');
+  const publicStock = await makeRequest('GET', '/api/v1/inventory/stock');
+  const publicRegister = await makeRequest('POST', '/api/v1/auth/register', {});
+  assert(publicStock.status === 401 && publicRegister.status === 401,
+    'Stock reads and user creation require an authenticated account');
+
+  const orgRes = await makeRequest('GET', '/api/v1/organization/hierarchy', null, adminToken);
   assert(
     orgRes.status === 200 && orgRes.body.data.factories.length >= 2,
     'Organization hierarchy returns Bangladesh factories (Savar & Gazipur)'
   );
 
   // 8. Production Lines Count
-  const factoriesRes = await makeRequest('GET', '/api/v1/organization/factories');
+  const factoriesRes = await makeRequest('GET', '/api/v1/organization/factories', null, adminToken);
   assert(
     factoriesRes.status === 200 && factoriesRes.body.data[0].totalProductionLines > 0,
     'Factories contain active Cutting and Sewing production lines'
   );
 
   // 9. Warehouse Inventory Locations
-  const warehouseRes = await makeRequest('GET', '/api/v1/organization/warehouses');
+  const warehouseRes = await makeRequest('GET', '/api/v1/organization/warehouses', null, adminToken);
   assert(
     warehouseRes.status === 200 && warehouseRes.body.data.length >= 4,
     'Warehouses include Fabric, Trims, Accessories, and Finished Goods bonded stores'

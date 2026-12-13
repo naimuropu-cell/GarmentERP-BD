@@ -1,4 +1,5 @@
 export interface FabricRelaxationRecord {
+  factoryId?: string;
   id: string;
   rollNumber: string;
   fabricLot: string;

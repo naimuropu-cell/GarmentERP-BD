@@ -50,6 +50,7 @@ export interface AuditLogEntry {
   action: 'CREATE' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'LOGOUT' | 'APPROVAL' | 'REJECT';
   entityName: string;
   entityId: string;
+  factoryId?: string;
   oldValues?: Record<string, any>;
   newValues?: Record<string, any>;
   ipAddress?: string;

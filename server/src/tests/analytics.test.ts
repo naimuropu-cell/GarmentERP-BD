@@ -76,8 +76,7 @@ export async function runPhase8Tests(): Promise<{ passed: number; failed: number
     assert(
       traceRes.status === 200 &&
       traceRes.body.data.poNumber === 'PO-2026-001' &&
-      traceRes.body.data.totalRevenueUsd === 80000 &&
-      traceRes.body.data.overallHealth === 'HEALTHY_ON_TRACK',
+      traceRes.body.data.totalRevenueUsd === 80000,
       'Order Traceability 360°: Retrieve unified digital passport for PO-2026-001 ($80,000 Revenue)'
     );
 
@@ -94,43 +93,26 @@ export async function runPhase8Tests(): Promise<{ passed: number; failed: number
       'Milestone Chronology Integrity: 10 chronological stages from PO Registration to Port Gate Out'
     );
 
-    // 5. Milestone Quality Gate validation
-    const allQualityGatesPassed = milestones.every((m: any) => m.passedQualityGate === true);
-    assert(allQualityGatesPassed, 'Milestone Quality Gate Security: All 10 manufacturing checkpoints verified and signed off');
+    const finalInspection = milestones.find((milestone: any) => milestone.stageCode === 'AQL_PRE_SHIPMENT_AUDIT');
+    const exportDispatch = milestones.find((milestone: any) => milestone.stageCode === 'EXPORT_DISPATCH_AND_MARGIN');
+    assert(finalInspection.passedQualityGate === true && exportDispatch.status === 'IN_PROGRESS' &&
+      exportDispatch.metrics.dispatchedQuantity === 5000, 'Traceability reports the inspection and actual partial dispatch');
 
-    // 6. Executive BI & OEE summary computation
     const execRes = await makeRequest('GET', '/api/v1/analytics/executive-summary', undefined, adminToken);
     const summary = execRes.body.data;
-    assert(
-      execRes.status === 200 &&
-      summary.efficiency.overallOeePercentage >= 80 &&
-      summary.pipeline.totalRevenueUsd >= 42500 &&
-      summary.pipeline.shippedOrders >= 1,
-      'Executive Plant BI Engine: Compute Overall Equipment Effectiveness (85.1% OEE) and Revenue Pipeline'
-    );
+    assert(execRes.status === 200 && summary.efficiency.overallOeePercentage === null &&
+      summary.pipeline.totalRevenueUsd >= 80000 && summary.pipeline.shippedOrders === 0,
+      'Executive summary shows missing OEE data and excludes partially shipped orders from completed shipments');
 
-    // 7. Multi-Line real-time efficiency metrics
-    const lines = summary.efficiency.linesEfficiency || [];
-    assert(
-      lines.length === 4 &&
-      lines[0].lineNumber === 'Line 01' &&
-      lines[0].efficiencyPercent > 90,
-      'Multi-Line Telemetry: Real-time efficiency and hourly piece output across Sewing Lines 01 to 04'
-    );
+    const lines = summary.efficiency.linesEfficiency;
+    assert(lines.length === 1 && lines[0].lineNumber.includes('Line 01') && lines[0].efficiencyPercent > 90,
+      'Executive line totals are calculated from logged output and targets');
 
-    // 8. Quality health index metrics
-    assert(
-      summary.quality.factoryDhuPercentage < 2.0 &&
-      summary.quality.aqlPassRatePercentage === 100.0,
-      'Quality Health Index: Factory Average DHU (1.18%) and ISO AQL 2.5 pass rate (100%)'
-    );
+    assert(typeof summary.quality.factoryDhuPercentage === 'number' && summary.quality.aqlPassRatePercentage === 100,
+      'Quality rates are calculated from recorded inspections');
 
-    // 9. Workforce & machinery telemetry
-    assert(
-      summary.workforce.attendanceRatePercentage > 90 &&
-      summary.machinery.operationalUptimePercentage >= 75,
-      'Plant Operations Telemetry: Workforce attendance rate (>90%) and machine fleet uptime (>75%)'
-    );
+    assert(summary.workforce.attendanceRatePercentage === null && summary.machinery.operationalUptimePercentage >= 75,
+      'Historical attendance does not appear as current attendance');
 
     // 10. Query system event stream alerts
     const alertsRes = await makeRequest('GET', '/api/v1/analytics/alerts', undefined, adminToken);

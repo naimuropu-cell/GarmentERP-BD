@@ -1,6 +1,6 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { z } from 'zod';
-import { AuthenticatedRequest } from '../../middleware/auth';
+import { AuthenticatedRequest, canAccessFactory } from '../../middleware/auth';
 import { store } from '../../services/store';
 
 const createFactorySchema = z.object({
@@ -22,17 +22,17 @@ const createLineSchema = z.object({
 
 export class OrganizationController {
   // Complete Hierarchy Tree
-  public static async getHierarchy(req: Request, res: Response) {
+  public static async getHierarchy(req: AuthenticatedRequest, res: Response) {
     const company = store.getCompany();
     return res.status(200).json({
       success: true,
-      data: company
+      data: { ...company, factories: company.factories.filter(factory => canAccessFactory(req.user, factory.id)) }
     });
   }
 
   // Get All Factories
-  public static async getFactories(req: Request, res: Response) {
-    const factories = store.getFactories();
+  public static async getFactories(req: AuthenticatedRequest, res: Response) {
+    const factories = store.getFactories().filter(factory => canAccessFactory(req.user, factory.id));
     return res.status(200).json({
       success: true,
       data: factories.map(f => {
@@ -63,10 +63,10 @@ export class OrganizationController {
   }
 
   // Get Single Factory Detail
-  public static async getFactoryById(req: Request, res: Response) {
+  public static async getFactoryById(req: AuthenticatedRequest, res: Response) {
     const { id } = req.params;
     const factory = store.getFactoryById(id);
-    if (!factory) {
+    if (!factory || !canAccessFactory(req.user, factory.id)) {
       return res.status(404).json({
         success: false,
         error: { code: 'FACTORY_NOT_FOUND', message: `Factory with id [${id}] not found.` }
@@ -125,6 +125,9 @@ export class OrganizationController {
     }
 
     const { departmentId, ...lineData } = validation.data;
+    const allowed = store.getFactories().some(factory => canAccessFactory(req.user, factory.id) &&
+      factory.buildings.some(building => building.floors.some(floor => floor.departments.some(department => department.id === departmentId))));
+    if (!allowed) return res.status(404).json({ success: false, error: { message: 'Department not found.' } });
     const newLine = store.addProductionLine(departmentId, {
       departmentId,
       ...lineData,
@@ -158,8 +161,8 @@ export class OrganizationController {
   }
 
   // Warehouses List
-  public static async getWarehouses(req: Request, res: Response) {
-    const factories = store.getFactories();
+  public static async getWarehouses(req: AuthenticatedRequest, res: Response) {
+    const factories = store.getFactories().filter(factory => canAccessFactory(req.user, factory.id));
     const warehouses = factories.flatMap(f => f.warehouses.map(w => ({ ...w, factoryName: f.name })));
     return res.status(200).json({
       success: true,

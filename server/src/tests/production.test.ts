@@ -83,7 +83,7 @@ async function runPhase4Tests() {
       color: 'Heather Grey',
       weightGsm: 320,
       rollLengthMeters: 100,
-      warehouseBin: 'R-B2-04',
+      warehouseBin: 'R-B1-02',
       durationHours: 24,
       notes: 'Heavy fleece tension release before automatic lay'
     }, adminToken);
@@ -168,8 +168,8 @@ async function runPhase4Tests() {
     // 10. Sewing Floor Executive Summary for Lines 01 to 04
     const linesSummaryRes = await makeRequest('GET', '/api/v1/production/sewing/lines-summary', null, adminToken);
     assert(
-      linesSummaryRes.status === 200 && linesSummaryRes.body.data.length === 4,
-      'Retrieve Real-Time Efficiency Summary for Sewing Lines 01 to 04'
+      linesSummaryRes.status === 200 && linesSummaryRes.body.data.length === 5 && linesSummaryRes.body.data.some((line: any) => line.lineId === 'line-gazi-01' && line.todayTargetTotal === 0),
+      'Sewing summary includes configured lines in both factories and leaves empty line totals at zero'
     );
 
     // 11. Update Finishing Batch Pipeline Stage
@@ -201,6 +201,52 @@ async function runPhase4Tests() {
       cartonRes.status === 201 && cartonRes.body.data.totalPcsPerCarton === 60,
       'Pack Carton with Ratio Assortment (S:10, M:20, L:20, XL:10 = 60 pcs) & Weight Audit'
     );
+
+    const supervisorLogin = await makeRequest('POST', '/api/v1/auth/login', {
+      email: 'supervisor@garmenterp.com', password: 'Supervisor123!'
+    });
+    const supervisorToken = supervisorLogin.body.data.accessToken;
+    const gaziOrder = await makeRequest('POST', '/api/v1/orders/po', {
+      poNumber: 'PROD-GAZI-TEST', buyerId: 'buy-hm-01', styleId: 'stl-polo-01', factoryId: 'fac-gazipur-02',
+      unitPriceUsd: 8, exFactoryDeliveryDate: '2027-02-01',
+      colorSizeBreakdown: [{ color: 'Jet Black', size: 'M', quantity: 100 }]
+    }, adminToken);
+    const gaziRoll = await makeRequest('POST', '/api/v1/production/relaxation', {
+      factoryId: 'fac-gazipur-02', warehouseBin: 'GZ-YD-01', rollNumber: 'GAZI-ROLL-A',
+      fabricLot: 'TEST-GAZI', fabricType: 'Knit'
+    }, adminToken);
+    const gaziLog = {
+      poNumber: gaziOrder.body.data.poNumber, lineId: 'line-gazi-01', hourSlot: '10:00 - 11:00',
+      targetQty: 30, actualQty: 24, operatorCount: 9, helperCount: 2, smv: 20
+    };
+    const allowed = await makeRequest('POST', '/api/v1/production/sewing/hourly', gaziLog, adminToken);
+    const ownLines = await makeRequest('GET', '/api/v1/production/sewing/lines-summary', null, supervisorToken);
+    const ownRolls = await makeRequest('GET', '/api/v1/production/relaxation', null, supervisorToken);
+    const scopedLogs = await makeRequest('GET', '/api/v1/production/sewing/hourly?factoryId=fac-gazipur-02', null, supervisorToken);
+    assert(gaziRoll.status === 201 && allowed.status === 201 && ownLines.body.data.length === 4 &&
+      ownRolls.body.data.every((record: any) => record.id !== gaziRoll.body.data.id) && scopedLogs.body.count === 0,
+      'A Savar supervisor cannot see Gazipur production lines, logs or rolls');
+
+    const foreignRoll = await makeRequest('PUT', `/api/v1/production/relaxation/${gaziRoll.body.data.id}/complete`, {}, supervisorToken);
+    const foreignLog = await makeRequest('POST', '/api/v1/production/sewing/hourly', gaziLog, supervisorToken);
+    const mismatchedLog = await makeRequest('POST', '/api/v1/production/sewing/hourly', { ...gaziLog, lineId: 'line-sew-01' }, adminToken);
+    const mismatchedBin = await makeRequest('POST', '/api/v1/production/relaxation', {
+      factoryId: 'fac-dhaka-01', warehouseBin: 'GZ-YD-01', rollNumber: 'TEST-OTHER-BIN', fabricLot: 'TEST', fabricType: 'Knit'
+    }, adminToken);
+    assert([foreignRoll, foreignLog, mismatchedLog, mismatchedBin].every(response => response.status === 404),
+      'Production writes reject unauthorized records and mismatched factories even for an administrator');
+
+    const wronglyScopedCut = await makeRequest('GET', `/api/v1/production/cut-orders/${createdCutId}?factoryId=fac-gazipur-02`, null, adminToken);
+    const wronglyScopedFinish = await makeRequest('PUT', `/api/v1/production/finishing/${firstBatchId}/stage?factoryId=fac-gazipur-02`,
+      { stage: 'steamIronedPcs', quantity: 1 }, adminToken);
+    const wronglyScopedBundles = await makeRequest('GET', '/api/v1/production/bundles?factoryId=fac-gazipur-02', null, adminToken);
+    const wronglyScopedCartons = await makeRequest('GET', '/api/v1/production/packing?factoryId=fac-gazipur-02', null, adminToken);
+    const repeatBundle = await makeRequest('POST', `/api/v1/production/cut-orders/${createdCutId}/bundles`, { bundleSize: 250 }, supervisorToken);
+    assert(wronglyScopedCut.status === 404 && wronglyScopedFinish.status === 404 &&
+      wronglyScopedBundles.body.count === 0 && wronglyScopedCartons.body.count === 0 &&
+      repeatBundle.status === 200 && repeatBundle.body.data[0].id === genBundlesRes.body.data[0].id &&
+      !repeatBundle.body.data[0].assignedLineId,
+      'Selected factory scopes cutting, bundles, finishing and packing, and bundle retries reuse the generated records');
 
   } catch (error) {
     console.error('Test execution error:', error);

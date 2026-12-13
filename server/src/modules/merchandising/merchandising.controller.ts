@@ -1,8 +1,9 @@
 import { Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { AuthenticatedRequest } from '../../middleware/auth';
+import { AuthenticatedRequest, canAccessFactory } from '../../middleware/auth';
 import { store } from '../../services/store';
-import { BOMItem, POColorSizeQuantity, POStatus } from '../../types/merchandising';
+import { BOMItem, BuyerPurchaseOrder, POStatus } from '../../types/merchandising';
 
 // Validators
 export const createBuyerSchema = z.object({
@@ -34,16 +35,25 @@ export const createStyleSchema = z.object({
 });
 
 export const createPOSchema = z.object({
-  poNumber: z.string().min(2, 'PO number is required'),
+  poNumber: z.string().trim().min(2, 'PO number is required').max(100),
   buyerId: z.string(),
   styleId: z.string(),
   factoryId: z.string().optional(),
   unitPriceUsd: z.number().positive(),
-  exFactoryDeliveryDate: z.string(),
+  exFactoryDeliveryDate: z.string().date(),
+  materials: z.array(z.object({
+    sku: z.string().trim().min(1),
+    itemType: z.enum(['FABRIC', 'TRIM', 'ACCESSORY', 'PACKAGING']),
+    itemName: z.string().trim().min(1),
+    specification: z.string().trim().default(''),
+    unit: z.string().trim().min(1),
+    consumptionPerPiece: z.number().positive(),
+    wastagePercent: z.number().min(0).max(100).default(0)
+  })).max(200).default([]),
   colorSizeBreakdown: z.array(z.object({
     color: z.string(),
     size: z.string(),
-    quantity: z.number().positive()
+    quantity: z.number().int().positive()
   })).min(1)
 });
 
@@ -60,6 +70,112 @@ export const createCostingSchema = z.object({
   })).min(1),
   offeredPriceUsd: z.number().positive()
 });
+
+type OrderDraft = Omit<BuyerPurchaseOrder, 'id' | 'createdAt' | 'updatedAt'>;
+type OrderPreparation = { order: OrderDraft } | { status: number; error: { code?: string; message: string } };
+
+function prepareOrder(input: z.output<typeof createPOSchema>, user: AuthenticatedRequest['user']): OrderPreparation {
+  const { poNumber, buyerId, styleId, factoryId, unitPriceUsd, exFactoryDeliveryDate, colorSizeBreakdown, materials } = input;
+  const buyer = store.getBuyerById(buyerId);
+  const style = store.getStyleById(styleId);
+
+  if (!buyer || !style) {
+    return { status: 404, error: { code: 'RELATION_NOT_FOUND', message: 'Buyer or style not found.' } };
+  }
+
+  const totalQty = colorSizeBreakdown.reduce((acc, it) => acc + it.quantity, 0);
+  const totalValue = totalQty * unitPriceUsd;
+
+  const resolvedFactory = factoryId ? store.getFactoryById(factoryId)
+    : store.getFactories().find(factory => canAccessFactory(user, factory.id));
+  if (!resolvedFactory || !canAccessFactory(user, resolvedFactory.id)) {
+    return { status: 404, error: { code: 'FACTORY_NOT_FOUND', message: 'Choose an assigned factory.' } };
+  }
+  if (style.buyerId !== buyerId || store.getAllPurchaseOrders().some(order => orderKey(order.poNumber) === orderKey(poNumber))) {
+    return { status: 409, error: { code: 'ORDER_CONFLICT', message: 'The PO number must be unique and its style must belong to the buyer.' } };
+  }
+
+  const warehouseIds = new Set(resolvedFactory.warehouses.map(warehouse => warehouse.id));
+  const stock = store.getStockInventory().filter(item => warehouseIds.has(item.warehouseId));
+  const materialKeys = new Set(materials.map(material => JSON.stringify([material.sku, material.unit])));
+  if (materialKeys.size !== materials.length) {
+    return { status: 400, error: { message: 'Combine BOM lines with the same SKU and unit.' } };
+  }
+  const bom: BOMItem[] = materials.map(material => {
+    const total = totalQty * material.consumptionPerPiece * (1 + material.wastagePercent / 100);
+    const totalRequiredQty = Math.ceil(total * 1000) / 1000;
+    const availableStockQty = stock.filter(item => item.sku === material.sku && item.unit === material.unit)
+      .reduce((sum, item) => sum + item.availableQty, 0);
+    const shortageQty = Math.max(0, Number((totalRequiredQty - availableStockQty).toFixed(3)));
+    return {
+      ...material, id: randomUUID(), totalRequiredQty, availableStockQty, allocatedStockQty: 0, shortageQty,
+      procurementStatus: shortageQty === 0 ? 'IN_STOCK' : availableStockQty > 0 ? 'PARTIAL' : 'SHORTAGE'
+    };
+  });
+  const approvedCosting = store.getAllCostingSheets().find(sheet => sheet.styleId === styleId && sheet.status === 'APPROVED');
+
+  return { order: {
+    poNumber,
+    buyerId,
+    buyerName: buyer.name,
+    styleId,
+    styleNumber: style.styleNumber,
+    styleName: style.styleName,
+    factoryId: resolvedFactory.id,
+    factoryName: resolvedFactory.name,
+    orderQuantity: totalQty,
+    unitPriceUsd,
+    totalOrderValueUsd: totalValue,
+    orderDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date()),
+    exFactoryDeliveryDate,
+    status: 'APPROVED',
+    colorSizeBreakdown,
+    costingId: approvedCosting?.id,
+    bom
+  } };
+}
+
+function createAuditedOrder(order: OrderDraft, user: AuthenticatedRequest['user']): BuyerPurchaseOrder {
+  const newPO = store.createPurchaseOrder(order);
+  store.addAuditLog({
+    id: randomUUID(),
+    userId: user?.id || null,
+    userEmail: user?.email,
+    userName: user?.fullName,
+    action: 'CREATE',
+    entityName: 'PurchaseOrder',
+    entityId: newPO.id,
+    factoryId: newPO.factoryId,
+    newValues: { poNumber: newPO.poNumber, orderQuantity: newPO.orderQuantity, value: newPO.totalOrderValueUsd },
+    timestamp: new Date().toISOString()
+  });
+
+  return newPO;
+}
+
+const importRowSchema = z.object({
+  row: z.number().int().min(2).max(10000),
+  poNumber: createPOSchema.shape.poNumber,
+  buyerCode: z.string().trim().min(1).max(80),
+  styleNumber: z.string().trim().min(1).max(100),
+  exFactoryDeliveryDate: createPOSchema.shape.exFactoryDeliveryDate,
+  unitPriceUsd: z.number().finite().positive().max(1000000),
+  color: z.string().trim().min(1).max(100),
+  size: z.string().trim().min(1).max(50),
+  quantity: z.number().int().positive().max(100000000)
+});
+
+const importSchema = z.object({
+  factoryId: z.string().min(1).max(100),
+  mode: z.enum(['preview', 'save']),
+  rows: z.array(z.unknown()).min(1).max(200)
+});
+
+type ImportRow = z.output<typeof importRowSchema>;
+
+function orderKey(value: string) {
+  return value.trim().toLowerCase();
+}
 
 export class MerchandisingController {
   // 1. Buyers
@@ -263,15 +379,15 @@ export class MerchandisingController {
   }
 
   // 4. Buyer Purchase Orders & BOM / MRP
-  public static async getPurchaseOrders(req: Request, res: Response) {
-    const orders = store.getAllPurchaseOrders();
+  public static async getPurchaseOrders(req: AuthenticatedRequest, res: Response) {
+    const orders = store.getAllPurchaseOrders().filter(order => canAccessFactory(req.user, order.factoryId));
     return res.status(200).json({ success: true, data: orders });
   }
 
-  public static async getPurchaseOrderById(req: Request, res: Response) {
+  public static async getPurchaseOrderById(req: AuthenticatedRequest, res: Response) {
     const { id } = req.params;
     const po = store.getPurchaseOrderById(id);
-    if (!po) {
+    if (!po || !canAccessFactory(req.user, po.factoryId)) {
       return res.status(404).json({ success: false, error: { code: 'PO_NOT_FOUND', message: `PO [${id}] not found` } });
     }
     return res.status(200).json({ success: true, data: po });
@@ -283,117 +399,114 @@ export class MerchandisingController {
       return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', details: validation.error.format() } });
     }
 
-    const { poNumber, buyerId, styleId, factoryId, unitPriceUsd, exFactoryDeliveryDate, colorSizeBreakdown } = validation.data;
-    const buyer = store.getBuyerById(buyerId);
-    const style = store.getStyleById(styleId);
+    const result = prepareOrder(validation.data, req.user);
+    if ('error' in result) return res.status(result.status).json({ success: false, error: result.error });
 
-    if (!buyer || !style) {
-      return res.status(404).json({ success: false, error: { code: 'RELATION_NOT_FOUND', message: 'Buyer or Style not found' } });
+    const newPO = createAuditedOrder(result.order, req.user);
+    return res.status(201).json({ success: true, data: newPO });
+  }
+
+  public static importPurchaseOrders(req: AuthenticatedRequest, res: Response) {
+    const validation = importSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ success: false, error: { message: 'Select a factory and include 1 to 200 data rows.' } });
     }
 
-    const totalQty = colorSizeBreakdown.reduce((acc, it) => acc + it.quantity, 0);
-    const totalValue = totalQty * unitPriceUsd;
+    const { factoryId, mode, rows } = validation.data;
+    if (!store.getFactoryById(factoryId) || !canAccessFactory(req.user, factoryId)) {
+      return res.status(404).json({ success: false, error: { message: 'Choose an assigned factory.' } });
+    }
 
-    const defaultFactory = store.getFactories()[0];
-    const resolvedFactoryId = factoryId || defaultFactory.id;
-    const resolvedFactory = store.getFactoryById(resolvedFactoryId) || defaultFactory;
-
-    // Automatic BOM & MRP Calculation based on Style parameters
-    const fabricPerPc = 0.85; // KG
-    const fabricWastage = 1.05; // 5%
-    const totalFabricReq = Math.round(totalQty * fabricPerPc * fabricWastage);
-    const availableFabric = 4000;
-    const fabricShortage = Math.max(0, totalFabricReq - availableFabric);
-
-    const labelsReq = Math.round(totalQty * 1.03); // 3% extra
-    const availableLabels = 10000;
-    const labelShortage = Math.max(0, labelsReq - availableLabels);
-
-    const buttonsReq = Math.round(totalQty * 3 * 1.05);
-    const availableButtons = 15000;
-    const buttonShortage = Math.max(0, buttonsReq - availableButtons);
-
-    const bom: BOMItem[] = [
-      {
-        id: `bom-${Date.now()}-1`,
-        itemType: 'FABRIC',
-        itemName: `${style.garmentType} Shell Fabric (100% Cotton)`,
-        specification: 'Honey-comb knit 185 GSM',
-        unit: 'KG',
-        consumptionPerPiece: fabricPerPc,
-        wastagePercent: 5.0,
-        totalRequiredQty: totalFabricReq,
-        availableStockQty: availableFabric,
-        allocatedStockQty: Math.min(availableFabric, totalFabricReq),
-        shortageQty: fabricShortage,
-        procurementStatus: fabricShortage > 0 ? 'SHORTAGE' : 'IN_STOCK'
-      },
-      {
-        id: `bom-${Date.now()}-2`,
-        itemType: 'TRIM',
-        itemName: `Main Woven Brand Label (${buyer.code})`,
-        specification: 'High definition damask weave',
-        unit: 'PCS',
-        consumptionPerPiece: 1.0,
-        wastagePercent: 3.0,
-        totalRequiredQty: labelsReq,
-        availableStockQty: availableLabels,
-        allocatedStockQty: Math.min(availableLabels, labelsReq),
-        shortageQty: labelShortage,
-        procurementStatus: labelShortage > 0 ? 'SHORTAGE' : 'IN_STOCK'
-      },
-      {
-        id: `bom-${Date.now()}-3`,
-        itemType: 'ACCESSORY',
-        itemName: '18L 2-Hole Pearl Button',
-        specification: 'Laser engraved',
-        unit: 'PCS',
-        consumptionPerPiece: 3.0,
-        wastagePercent: 5.0,
-        totalRequiredQty: buttonsReq,
-        availableStockQty: availableButtons,
-        allocatedStockQty: Math.min(availableButtons, buttonsReq),
-        shortageQty: buttonShortage,
-        procurementStatus: buttonShortage > 0 ? 'SHORTAGE' : 'IN_STOCK'
+    const errors: { row: number; field?: string; message: string }[] = [];
+    const grouped = new Map<string, ImportRow[]>();
+    for (const [index, raw] of rows.entries()) {
+      const result = importRowSchema.safeParse(raw);
+      if (!result.success) {
+        const sourceRow = z.object({ row: importRowSchema.shape.row }).safeParse(raw);
+        for (const issue of result.error.issues) {
+          errors.push({ row: sourceRow.success ? sourceRow.data.row : index + 2, field: String(issue.path[0] ?? ''), message: issue.message });
+        }
+        continue;
       }
-    ];
+      const line = result.data;
+      const key = orderKey(line.poNumber);
+      const group = grouped.get(key) ?? [];
+      group.push(line);
+      grouped.set(key, group);
+    }
 
-    const newPO = store.createPurchaseOrder({
-      poNumber,
-      buyerId,
-      buyerName: buyer.name,
-      styleId,
-      styleNumber: style.styleNumber,
-      styleName: style.styleName,
-      factoryId: resolvedFactory.id,
-      factoryName: resolvedFactory.name,
-      orderQuantity: totalQty,
-      unitPriceUsd,
-      totalOrderValueUsd: totalValue,
-      orderDate: new Date().toISOString().split('T')[0],
-      exFactoryDeliveryDate,
-      status: 'APPROVED',
-      colorSizeBreakdown,
-      bom
-    });
+    const existing = new Set(store.getAllPurchaseOrders().map(order => orderKey(order.poNumber)));
+    const buyers = store.getAllBuyers();
+    const styles = store.getAllStyles();
+    const drafts: OrderDraft[] = [];
+    for (const [key, group] of grouped) {
+      const first = group[0];
+      if (existing.has(key)) {
+        errors.push({ row: first.row, field: 'poNumber', message: 'This PO number already exists.' });
+        continue;
+      }
 
-    store.addAuditLog({
-      id: `audit-${Date.now()}`,
-      userId: req.user?.id || null,
-      userEmail: req.user?.email,
-      userName: req.user?.fullName,
-      action: 'CREATE',
-      entityName: 'PurchaseOrder',
-      entityId: newPO.id,
-      newValues: { poNumber: newPO.poNumber, orderQuantity: totalQty, value: totalValue },
-      timestamp: new Date().toISOString()
-    });
+      const matchingBuyers = buyers.filter(buyer => orderKey(buyer.code) === orderKey(first.buyerCode));
+      const buyer = matchingBuyers.length === 1 ? matchingBuyers[0] : undefined;
+      const matchingStyles = styles.filter(style => style.buyerId === buyer?.id && orderKey(style.styleNumber) === orderKey(first.styleNumber));
+      const style = matchingStyles.length === 1 ? matchingStyles[0] : undefined;
+      if (!buyer || !style) {
+        errors.push({ row: first.row, field: 'styleNumber', message: 'Enter a unique style number and its buyer code from the ERP.' });
+        continue;
+      }
 
-    return res.status(201).json({ success: true, data: newPO });
+      const errorCount = errors.length;
+      const variants = new Set<string>();
+      const colorSizeBreakdown: OrderDraft['colorSizeBreakdown'] = [];
+      for (const line of group) {
+        if (orderKey(line.buyerCode) !== orderKey(first.buyerCode) || orderKey(line.styleNumber) !== orderKey(first.styleNumber) ||
+            line.unitPriceUsd !== first.unitPriceUsd || line.exFactoryDeliveryDate !== first.exFactoryDeliveryDate) {
+          errors.push({ row: line.row, message: 'Buyer, style, unit price and ex-factory date must match for each PO.' });
+          continue;
+        }
+        const color = style.availableColors.find(value => orderKey(value) === orderKey(line.color));
+        const size = style.availableSizes.find(value => orderKey(value) === orderKey(line.size));
+        if (!color || !size) {
+          errors.push({ row: line.row, field: color ? 'size' : 'color', message: 'Use a color and size configured for this style.' });
+          continue;
+        }
+        const variant = JSON.stringify([color, size]);
+        if (variants.has(variant)) {
+          errors.push({ row: line.row, message: 'Combine duplicate color and size quantities into one row.' });
+          continue;
+        }
+        variants.add(variant);
+        colorSizeBreakdown.push({ color, size, quantity: line.quantity });
+      }
+      if (errors.length !== errorCount) continue;
+
+      const result = prepareOrder({
+        poNumber: first.poNumber, buyerId: buyer.id, styleId: style.id, factoryId,
+        unitPriceUsd: first.unitPriceUsd, exFactoryDeliveryDate: first.exFactoryDeliveryDate,
+        materials: [], colorSizeBreakdown
+      }, req.user);
+      if ('error' in result) errors.push({ row: first.row, message: result.error.message });
+      else drafts.push({ ...result.order, status: 'DRAFT' });
+    }
+
+    errors.sort((first, second) => first.row - second.row);
+    if (mode === 'preview' || errors.length) {
+      return res.status(mode === 'preview' ? 200 : 422).json({
+        success: mode === 'preview',
+        data: { orders: errors.length ? [] : drafts, errors }
+      });
+    }
+
+    const orders = drafts.map(order => createAuditedOrder(order, req.user));
+    return res.status(201).json({ success: true, data: { orders, errors: [] } });
   }
 
   public static async updatePOStatus(req: AuthenticatedRequest, res: Response) {
     const { id } = req.params;
+    const order = store.getPurchaseOrderById(id);
+    if (!order || !canAccessFactory(req.user, order.factoryId)) {
+      return res.status(404).json({ success: false, error: { code: 'PO_NOT_FOUND', message: 'PO not found' } });
+    }
     const { status } = req.body;
 
     const validStatuses: POStatus[] = ['DRAFT', 'SUBMITTED', 'APPROVED', 'IN_PRODUCTION', 'PACKED', 'SHIPPED', 'COMPLETED', 'CANCELLED'];
@@ -401,6 +514,11 @@ export class MerchandisingController {
       return res.status(400).json({ success: false, error: { code: 'INVALID_STATUS', message: `Status [${status}] is invalid.` } });
     }
 
+    if (status === 'SHIPPED' || status === 'COMPLETED' || ['SHIPPED', 'COMPLETED', 'CANCELLED'].includes(order.status)) {
+      return res.status(409).json({ success: false, error: {
+        code: 'STATUS_CONTROLLED', message: 'This order status is controlled by dispatch or order closure.'
+      } });
+    }
     const updated = store.updatePOStatus(id, status);
     if (!updated) {
       return res.status(404).json({ success: false, error: { code: 'PO_NOT_FOUND', message: 'PO not found' } });
@@ -419,5 +537,40 @@ export class MerchandisingController {
     });
 
     return res.status(200).json({ success: true, data: updated });
+  }
+
+  public static saveOrderAction(req: AuthenticatedRequest, res: Response) {
+    const order = store.getPurchaseOrderById(req.params.id);
+    if (!order || !canAccessFactory(req.user, order.factoryId)) {
+      return res.status(404).json({ success: false, error: { message: 'PO not found' } });
+    }
+    const schema = z.object({
+      id: z.string().uuid().optional(),
+      title: z.string().trim().min(1).max(100),
+      owner: z.string().trim().min(1).max(100),
+      dueDate: z.string().date(),
+      completed: z.boolean().default(false)
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: { message: 'Enter an action, owner and valid due date.' } });
+    }
+
+    const { id, title, owner, dueDate, completed } = parsed.data;
+    const previous = order.actions?.find(action => action.id === id);
+    if (id && !previous) {
+      return res.status(404).json({ success: false, error: { message: 'Order action not found.' } });
+    }
+    const now = new Date().toISOString();
+    const action = { id: previous?.id ?? randomUUID(), title, owner, dueDate,
+      completedAt: completed ? previous?.completedAt ?? now : undefined };
+    order.actions = [...(order.actions ?? []).filter(record => record.id !== action.id), action];
+    order.updatedAt = now;
+    store.addAuditLog({
+      id: randomUUID(), userId: req.user?.id ?? null, userEmail: req.user?.email, userName: req.user?.fullName,
+      action: previous ? 'UPDATE' : 'CREATE', entityName: 'OrderAction', entityId: action.id, factoryId: order.factoryId,
+      oldValues: previous, newValues: action, timestamp: now
+    });
+    return res.status(previous ? 200 : 201).json({ success: true, data: order });
   }
 }

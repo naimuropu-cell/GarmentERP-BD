@@ -10,8 +10,7 @@ import {
 import { User } from '../../types';
 import { 
   MODULE_MENUS, 
-  findModuleByTab, 
-  getBadgeColorClass 
+  findModuleByTab
 } from '../../navigation/navConfig';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -106,21 +105,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        <div className="flex justify-center text-[9px] font-bold text-slate-400">
-          v1.0
-        </div>
       </aside>
     );
   }
 
   return (
-    <aside className="w-68 border-r border-slate-200 bg-white flex flex-col justify-between shrink-0 select-none overflow-hidden shadow-xs">
+    <aside className="w-60 xl:w-64 border-r border-slate-200 bg-white flex flex-col justify-between shrink-0 select-none overflow-hidden shadow-xs">
       {/* Top Sidebar Header with Filter & Expand/Collapse Toggles */}
       <div className="p-3 border-b border-slate-100 bg-slate-50/50 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-emerald-700" />
-            {t('nav_tree', 'Navigation Tree')}
+            {t('nav_tree', 'Menu')}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -260,9 +256,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-400 opacity-50 cursor-not-allowed"
                           title="Access restricted by role permissions"
                         >
-                          <div className="flex items-center gap-2 truncate">
+                          <div className="flex min-w-0 items-center gap-2">
                             <SubIcon className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                            <span className="truncate text-[11px]">{t('sub_' + item.id.replace(/-/g, '_'), item.shortLabel || item.label)}</span>
+                            <span className="text-left text-[11px] leading-snug">{t('sub_' + item.id.replace(/-/g, '_'), item.shortLabel || item.label)}</span>
                           </div>
                           <Lock className="w-3 h-3 text-slate-400" />
                         </div>
@@ -281,20 +277,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`}
                         title={item.description}
                       >
-                        <div className="flex items-center gap-2 truncate">
+                        <div className="flex min-w-0 items-center gap-2">
                           <SubIcon className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? 'text-emerald-200' : 'text-slate-400'}`} />
-                          <span className="truncate text-[11px]">{t('sub_' + item.id.replace(/-/g, '_'), item.shortLabel || item.label)}</span>
+                          <span className="text-left text-[11px] leading-snug">{t('sub_' + item.id.replace(/-/g, '_'), item.shortLabel || item.label)}</span>
                         </div>
 
-                        {item.badge && (
-                          <span className={`text-[8px] font-bold px-1 py-0.2 rounded shrink-0 ${
-                            isCurrent 
-                              ? 'bg-emerald-900/60 text-emerald-100 border border-emerald-700' 
-                              : getBadgeColorClass(item.badgeColor)
-                          }`}>
-                            {item.badge}
-                          </span>
-                        )}
                       </button>
                     );
                   })}
@@ -305,19 +292,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {/* Sidebar Footer */}
-      <div className="p-3 border-t border-slate-100 bg-slate-50/70">
-        <div className="flex items-center justify-between text-[11px] text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-slate-700">GarmentERP BD</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-          </div>
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white border border-slate-200 text-slate-600 shadow-2xs">
-            v1.0.0
-          </span>
-        </div>
-        <p className="text-[10px] text-slate-400 mt-1 font-medium">Production Architecture Active</p>
-      </div>
     </aside>
   );
 };

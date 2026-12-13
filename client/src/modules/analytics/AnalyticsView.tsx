@@ -22,6 +22,10 @@ import {
   OrderMilestone 
 } from '../../types/analytics';
 
+function formatPercent(value: number | null) {
+  return value === null ? '—' : `${value}%`;
+}
+
 interface AnalyticsViewProps {
   initialSubTab?: 'traceability' | 'bi' | 'alerts' | 'benchmark';
 }
@@ -419,10 +423,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ initialSubTab = 't
                     <Activity className="w-4 h-4 text-emerald-600" />
                   </div>
                   <div className="text-3xl font-extrabold text-emerald-700 mt-2">
-                    {biSummary.efficiency.overallOeePercentage}%
+                    {formatPercent(biSummary.efficiency.overallOeePercentage)}
                   </div>
-                  <div className="text-[11px] text-emerald-600 font-medium mt-0.5">
-                    Avail {biSummary.efficiency.availabilityPercentage}% × Perf {biSummary.efficiency.performancePercentage}% × Qual {biSummary.efficiency.qualityPercentage}%
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    OEE requires run time and ideal cycle time.
                   </div>
                 </div>
 
@@ -445,10 +449,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ initialSubTab = 't
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
                   </div>
                   <div className="text-3xl font-extrabold text-emerald-700 mt-2">
-                    {biSummary.quality.factoryDhuPercentage}%
+                    {formatPercent(biSummary.quality.factoryDhuPercentage)}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Well within 2.5% AQL threshold (100% Pass)
+                    Final inspection pass rate {formatPercent(biSummary.quality.aqlPassRatePercentage)}
                   </div>
                 </div>
 
@@ -458,10 +462,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ initialSubTab = 't
                     <Cpu className="w-4 h-4 text-emerald-600" />
                   </div>
                   <div className="text-3xl font-extrabold text-slate-800 mt-2">
-                    {biSummary.workforce.attendanceRatePercentage}% Att.
+                    {formatPercent(biSummary.workforce.attendanceRatePercentage)} attendance
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Fleet Uptime: {biSummary.machinery.operationalUptimePercentage}% ({biSummary.machinery.operationalCount} Active)
+                    Fleet currently operational {formatPercent(biSummary.machinery.operationalUptimePercentage)} ({biSummary.machinery.operationalCount} Active)
                   </div>
                 </div>
               </div>
@@ -474,7 +478,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ initialSubTab = 't
                     <p className="text-xs text-slate-500">Live piece outputs, hourly run-rates, and target tracking</p>
                   </div>
                   <span className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                    4 Active Lines
+                    {biSummary.efficiency.activeLinesCount} active lines
                   </span>
                 </div>
 
@@ -484,17 +488,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ initialSubTab = 't
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-slate-800">{l.lineNumber}</span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          l.efficiencyPercent > 90 
+                          (l.efficiencyPercent ?? 0) > 90
                             ? 'bg-emerald-100 text-emerald-800' 
                             : 'bg-amber-100 text-amber-800'
                         }`}>
-                          {l.efficiencyPercent}% Eff
+                          {formatPercent(l.efficiencyPercent)} of target
                         </span>
                       </div>
 
                       <div className="h-2.5 w-full bg-slate-200 rounded-full overflow-hidden">
                         <div 
-                          style={{ width: `${Math.min(100, l.efficiencyPercent)}%` }} 
+                          style={{ width: `${Math.min(100, l.efficiencyPercent ?? 0)}%` }}
                           className="h-full bg-emerald-600 rounded-full" 
                         />
                       </div>

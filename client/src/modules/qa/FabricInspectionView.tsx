@@ -12,28 +12,30 @@ import {
 } from 'lucide-react';
 import { Fabric4PointInspection } from '../../types/qa';
 
-export const FabricInspectionView: React.FC = () => {
+import { qualityPath } from './qualitySetup';
+
+export const FabricInspectionView: React.FC<{ factoryId: string; canInspect: boolean }> = ({ factoryId, canInspect }) => {
   const [inspections, setInspections] = useState<Fabric4PointInspection[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
 
   // Form State
-  const [rollNumber, setRollNumber] = useState(`ROL-PTM-${Date.now().toString().slice(-4)}`);
-  const [fabricLot, setFabricLot] = useState('LOT-PTM-2026-A');
-  const [fabricType, setFabricType] = useState('100% Combed Cotton Pique 185 GSM');
+  const [rollNumber, setRollNumber] = useState('');
+  const [fabricLot, setFabricLot] = useState('');
+  const [fabricType, setFabricType] = useState('');
   const [inspectedLengthYards, setInspectedLengthYards] = useState(120);
   const [fabricWidthInches, setFabricWidthInches] = useState(68);
   const [defectsSize1Count, setDefectsSize1Count] = useState(2);
   const [defectsSize2Count, setDefectsSize2Count] = useState(1);
   const [defectsSize3Count, setDefectsSize3Count] = useState(0);
   const [defectsSize4Count, setDefectsSize4Count] = useState(0);
-  const [comments, setComments] = useState('Uniform knit structure, zero barre shading, ready for lay spreading.');
+  const [comments, setComments] = useState('');
 
   const fetchData = async () => {
     try {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch('/api/v1/qa/fabric-4point', { headers });
+      const res = await fetch(qualityPath(factoryId, 'fabric-4point'), { headers });
       const json = await res.json();
       if (json.success) {
         setInspections(json.data);
@@ -47,7 +49,7 @@ export const FabricInspectionView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
   // Computed point values in form
   const totalPoints = 
@@ -66,13 +68,14 @@ export const FabricInspectionView: React.FC = () => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/qa/fabric-4point', {
+      const res = await fetch(qualityPath(factoryId, 'fabric-4point'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
+          factoryId,
           rollNumber,
           fabricLot,
           fabricType,
@@ -127,6 +130,7 @@ export const FabricInspectionView: React.FC = () => {
 
         <button
           onClick={() => setShowModal(true)}
+          disabled={!canInspect || !factoryId}
           className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
         >
           <Plus className="h-4 w-4" />

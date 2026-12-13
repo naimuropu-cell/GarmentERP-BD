@@ -12,29 +12,33 @@ import {
 } from 'lucide-react';
 import { AqlSamplingInspection } from '../../types/qa';
 
-export const AqlSamplingView: React.FC = () => {
+import { emptyQualitySetup, qualityPath } from './qualitySetup';
+
+export const AqlSamplingView: React.FC<{ factoryId: string; canApprove: boolean }> = ({ factoryId, canApprove }) => {
+  const [setup, setSetup] = useState(emptyQualitySetup);
   const [inspections, setInspections] = useState<AqlSamplingInspection[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [selectedCert, setSelectedCert] = useState<AqlSamplingInspection | null>(null);
 
   // AQL Calculator Form
-  const [poNumber, setPoNumber] = useState('PO-2026-001');
-  const [buyerPo, setBuyerPo] = useState('HM-PO-99201');
-  const [buyerName, setBuyerName] = useState('H&M Hennes & Mauritz GBC AB');
-  const [styleNumber, setStyleNumber] = useState('TSH-2026-001');
-  const [totalLotSize, setTotalLotSize] = useState(5000);
+  const [poNumber, setPoNumber] = useState('');
+  const [buyerPo, setBuyerPo] = useState('');
+  const [totalLotSize, setTotalLotSize] = useState(1);
   const [generalInspectionLevel, setGeneralInspectionLevel] = useState<'LEVEL_I' | 'LEVEL_II' | 'LEVEL_III'>('LEVEL_II');
   const [criticalDefectsFound, setCriticalDefectsFound] = useState(0);
-  const [majorDefectsFound, setMajorDefectsFound] = useState(3);
-  const [minorDefectsFound, setMinorDefectsFound] = useState(5);
+  const [majorDefectsFound, setMajorDefectsFound] = useState(0);
+  const [minorDefectsFound, setMinorDefectsFound] = useState(0);
 
   const fetchData = async () => {
     try {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch('/api/v1/qa/aql', { headers });
-      const json = await res.json();
+      const [settings, json] = await Promise.all([
+        fetch(qualityPath(factoryId, 'setup'), { headers }).then(response => response.json()),
+        fetch(qualityPath(factoryId, 'aql'), { headers }).then(response => response.json())
+      ]);
+      if (settings.success) setSetup(settings.data);
       if (json.success) {
         setInspections(json.data);
       }
@@ -47,34 +51,18 @@ export const AqlSamplingView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
-  // ISO 2859-1 Level II Normal Sampling calculation
-  const getAqlParameters = (lot: number) => {
-    if (lot <= 500) {
-      return { code: 'H', sampleSize: 50, majorAc: 3, majorRe: 4, minorAc: 5, minorRe: 6 };
-    } else if (lot <= 1200) {
-      return { code: 'J', sampleSize: 80, majorAc: 5, majorRe: 6, minorAc: 7, minorRe: 8 };
-    } else if (lot <= 3200) {
-      return { code: 'K', sampleSize: 125, majorAc: 7, majorRe: 8, minorAc: 10, minorRe: 11 };
-    } else if (lot <= 10000) {
-      return { code: 'K', sampleSize: 315, majorAc: 14, majorRe: 15, minorAc: 21, minorRe: 22 };
-    } else {
-      return { code: 'M', sampleSize: 315, majorAc: 14, majorRe: 15, minorAc: 21, minorRe: 22 };
-    }
-  };
-
-  const aqlParams = getAqlParameters(totalLotSize);
-  const isCalculatedPass = 
-    criticalDefectsFound === 0 &&
-    majorDefectsFound <= aqlParams.majorAc &&
-    minorDefectsFound <= aqlParams.minorAc;
+  const [lotReference, setLotReference] = useState('');
+  const [plan, setPlan] = useState({ reference: '', code: '', sampleSize: '', majorAc: '', minorAc: '' });
+  const isCalculatedPass = criticalDefectsFound === 0 &&
+    majorDefectsFound <= Number(plan.majorAc) && minorDefectsFound <= Number(plan.minorAc);
 
   const handleFinalizeAql = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/qa/aql/calculate', {
+      const res = await fetch(qualityPath(factoryId, 'aql/calculate'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -82,9 +70,11 @@ export const AqlSamplingView: React.FC = () => {
         },
         body: JSON.stringify({
           poNumber,
+          lotReference,
+          samplingPlan: {
+            ...plan, sampleSize: Number(plan.sampleSize), majorAc: Number(plan.majorAc), minorAc: Number(plan.minorAc)
+          },
           buyerPo,
-          buyerName,
-          styleNumber,
           totalLotSize: Number(totalLotSize),
           generalInspectionLevel,
           criticalDefectsFound: Number(criticalDefectsFound),
@@ -110,7 +100,7 @@ export const AqlSamplingView: React.FC = () => {
     return (
       <div className="flex items-center justify-center p-12 text-slate-500">
         <Award className="w-5 h-5 animate-spin mr-2 text-emerald-700" />
-        <span>Loading ISO AQL 2.5 Sampling Inspection records...</span>
+        <span>Loading final inspections…</span>
       </div>
     );
   }
@@ -122,66 +112,27 @@ export const AqlSamplingView: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
             <Award className="h-6 w-6 text-emerald-700" />
-            ISO 2859-1 / ANSI-ASQ Z1.4 (AQL 2.5 Sampling Inspection)
+            Final Lot Inspection
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            General Inspection Level II Normal Sampling Plans, Dynamic Sample Sizes, Accept/Reject Limits & Final Audit Certificates.
+            Record the sampling plan and final inspection for a shipment lot.
           </p>
         </div>
 
         <button
           onClick={() => setShowModal(true)}
+          disabled={!canApprove || !setup.orders.length}
           className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
         >
           <Calculator className="h-4 w-4" />
-          <span>Execute AQL 2.5 Final Audit</span>
+          <span>Record final inspection</span>
         </button>
-      </div>
-
-      {/* ISO Level II Standard Matrix Reference Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-            Standard ISO 2859-1 Level II Normal Sampling Thresholds (Garment Export Standard)
-          </h3>
-          <span className="text-[11px] font-mono text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-            AQL 2.5 (Major) / AQL 4.0 (Minor)
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center text-xs">
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold block">LOT SIZE 281 - 500</span>
-            <p className="font-extrabold text-slate-900 mt-1">Sample: 50 pcs (Code H)</p>
-            <p className="text-[10px] text-slate-600 mt-0.5">Major Ac 3 / Re 4 • Minor Ac 5 / Re 6</p>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold block">LOT SIZE 501 - 1,200</span>
-            <p className="font-extrabold text-slate-900 mt-1">Sample: 80 pcs (Code J)</p>
-            <p className="text-[10px] text-slate-600 mt-0.5">Major Ac 5 / Re 6 • Minor Ac 7 / Re 8</p>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold block">LOT SIZE 1,201 - 3,200</span>
-            <p className="font-extrabold text-slate-900 mt-1">Sample: 125 pcs (Code K)</p>
-            <p className="text-[10px] text-slate-600 mt-0.5">Major Ac 7 / Re 8 • Minor Ac 10 / Re 11</p>
-          </div>
-          <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-            <span className="text-[10px] text-emerald-800 font-bold block">LOT SIZE 3,201 - 10,000</span>
-            <p className="font-extrabold text-emerald-950 mt-1">Sample: 315 pcs (Code K/L)</p>
-            <p className="text-[10px] text-emerald-800 mt-0.5 font-bold">Major Ac 14 / Re 15 • Minor Ac 21 / Re 22</p>
-          </div>
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-            <span className="text-[10px] text-slate-500 font-bold block">LOT SIZE 10,001 - 35,000</span>
-            <p className="font-extrabold text-slate-900 mt-1">Sample: 315 pcs (Code M)</p>
-            <p className="text-[10px] text-slate-600 mt-0.5">Major Ac 14 / Re 15 • Minor Ac 21 / Re 22</p>
-          </div>
-        </div>
       </div>
 
       {/* AQL Certificates History */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">Final Export AQL 2.5 Inspection Certificates</h2>
+          <h2 className="text-sm font-bold text-slate-900">Final inspection records</h2>
           <span className="text-xs text-slate-500">Total Audited Orders: {inspections.length}</span>
         </div>
 
@@ -195,8 +146,8 @@ export const AqlSamplingView: React.FC = () => {
                 <th className="py-3 px-4 text-center">Lot Size</th>
                 <th className="py-3 px-4 text-center">Sample Size</th>
                 <th className="py-3 px-4 text-center">Critical (0.0)</th>
-                <th className="py-3 px-4 text-center">Major 2.5 (Ac/Re)</th>
-                <th className="py-3 px-4 text-center">Minor 4.0 (Ac/Re)</th>
+                <th className="py-3 px-4 text-center">Major (Ac/Re)</th>
+                <th className="py-3 px-4 text-center">Minor (Ac/Re)</th>
                 <th className="py-3 px-4 text-center">Audit Verdict</th>
                 <th className="py-3 px-4 text-center">Actions</th>
               </tr>
@@ -277,56 +228,24 @@ export const AqlSamplingView: React.FC = () => {
                 <Award className="h-6 w-6 text-emerald-700" />
               </div>
               <div>
-                <h2 className="text-lg font-bold text-slate-900">Execute ISO AQL 2.5 Final Audit</h2>
-                <p className="text-xs text-slate-500">ISO 2859-1 Level II Normal Sampling & Inspection Gate</p>
+                <h2 className="text-lg font-bold text-slate-900">Record final inspection</h2>
+                <p className="text-xs text-slate-500">Enter the thresholds from the approved buyer plan.</p>
               </div>
             </div>
 
             <form onSubmit={handleFinalizeAql} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Buyer Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={buyerName}
-                    onChange={(e) => setBuyerName(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Buyer PO Number</label>
-                  <input
-                    type="text"
-                    required
-                    value={buyerPo}
-                    onChange={(e) => setBuyerPo(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Style Number</label>
-                  <input
-                    type="text"
-                    required
-                    value={styleNumber}
-                    onChange={(e) => setStyleNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Internal Factory PO</label>
-                  <input
-                    type="text"
-                    required
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
+                <label className="text-xs font-semibold text-slate-700">Internal factory PO
+                  <select aria-label="Internal factory PO" required value={poNumber}
+                    onChange={event => setPoNumber(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                    <option value="">Select a buyer PO</option>
+                    {setup.orders.map(order => <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.styleNumber} · {order.buyerName}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-slate-700">Buyer PO number
+                  <input required value={buyerPo} onChange={event => setBuyerPo(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+                </label>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -348,43 +267,35 @@ export const AqlSamplingView: React.FC = () => {
                     onChange={(e) => setGeneralInspectionLevel(e.target.value as any)}
                     className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
                   >
-                    <option value="LEVEL_II">Level II (Normal General Inspection)</option>
-                    <option value="LEVEL_I">Level I (Reduced Inspection)</option>
-                    <option value="LEVEL_III">Level III (Tightened Inspection)</option>
+                    <option value="LEVEL_II">Level II</option>
+                    <option value="LEVEL_I">Level I</option>
+                    <option value="LEVEL_III">Level III</option>
                   </select>
                 </div>
               </div>
 
-              {/* Dynamic Sample Parameters Display */}
-              <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
-                <span className="text-[11px] font-bold text-emerald-950 uppercase">
-                  Calculated ISO 2859-1 Sampling Standards for {totalLotSize.toLocaleString()} Pcs
-                </span>
-                <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="p-2 bg-white rounded-lg border border-emerald-200">
-                    <span className="text-[10px] text-slate-500 font-bold block">Sample Size</span>
-                    <span className="font-extrabold text-sm text-emerald-800 font-mono">
-                      {aqlParams.sampleSize} pcs (Code {aqlParams.code})
-                    </span>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-emerald-200">
-                    <span className="text-[10px] text-slate-500 font-bold block">Major 2.5 Limit</span>
-                    <span className="font-extrabold text-sm text-slate-900 font-mono">
-                      Ac: {aqlParams.majorAc} / Re: {aqlParams.majorRe}
-                    </span>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-emerald-200">
-                    <span className="text-[10px] text-slate-500 font-bold block">Minor 4.0 Limit</span>
-                    <span className="font-extrabold text-sm text-slate-900 font-mono">
-                      Ac: {aqlParams.minorAc} / Re: {aqlParams.minorRe}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <fieldset className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3">
+                <legend className="px-1 text-xs font-semibold">Approved buyer sampling plan</legend>
+                <label className="text-xs font-medium">Lot reference
+                  <input required value={lotReference} onChange={event => setLotReference(event.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 p-2" />
+                </label>
+                {([
+                  ['reference', 'Plan reference or revision', 'text'], ['code', 'Sample code', 'text'],
+                  ['sampleSize', 'Sample size', 'number'], ['majorAc', 'Major acceptance limit', 'number'],
+                  ['minorAc', 'Minor acceptance limit', 'number']
+                ] as const).map(([key, title, type]) => (
+                  <label key={key} className="text-xs font-medium">{title}
+                    <input required type={type} min={key === 'sampleSize' ? 1 : 0} value={plan[key]}
+                      onChange={event => setPlan({ ...plan, [key]: event.target.value })}
+                      className="mt-1 w-full rounded border border-slate-300 p-2" />
+                  </label>
+                ))}
+              </fieldset>
 
               {/* Actual Defects Found Inputs */}
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <span className="text-[11px] font-bold text-slate-800 uppercase">Defects Found in {aqlParams.sampleSize} Pcs Sample</span>
+                <span className="text-[11px] font-bold text-slate-800 uppercase">Defects Found in {plan.sampleSize || "—"} Pcs Sample</span>
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="text-[10px] text-rose-700 font-bold">Critical (Max 0)</label>
@@ -397,7 +308,7 @@ export const AqlSamplingView: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-slate-700 font-bold">Major (Max {aqlParams.majorAc})</label>
+                    <label className="text-[10px] text-slate-700 font-bold">Major (Max {plan.majorAc})</label>
                     <input
                       type="number"
                       min="0"
@@ -407,7 +318,7 @@ export const AqlSamplingView: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-slate-700 font-bold">Minor (Max {aqlParams.minorAc})</label>
+                    <label className="text-[10px] text-slate-700 font-bold">Minor (Max {plan.minorAc})</label>
                     <input
                       type="number"
                       min="0"
@@ -507,11 +418,11 @@ export const AqlSamplingView: React.FC = () => {
                   </strong>
                 </div>
                 <div className="flex justify-between">
-                  <span>Major (AQL 2.5, Max {selectedCert.majorAc}):</span>
+                  <span>Major (max {selectedCert.majorAc}):</span>
                   <strong className="text-slate-900 font-mono">{selectedCert.majorDefectsFound} Defect(s)</strong>
                 </div>
                 <div className="flex justify-between">
-                  <span>Minor (AQL 4.0, Max {selectedCert.minorAc}):</span>
+                  <span>Minor (max {selectedCert.minorAc}):</span>
                   <strong className="text-slate-900 font-mono">{selectedCert.minorDefectsFound} Defect(s)</strong>
                 </div>
               </div>

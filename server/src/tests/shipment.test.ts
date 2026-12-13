@@ -105,7 +105,7 @@ export async function runPhase6Tests(): Promise<{ passed: number; failed: number
           {
             poId: 'po-uninspected-99',
             poNumber: 'PO-UNINSPECTED-99',
-            buyerId: 'byr-001',
+            buyerId: 'buy-hm-01',
             buyerName: 'H&M Hennes & Mauritz GBC AB',
             styleNumber: 'TSH-2026-001',
             orderQuantity: 2000,
@@ -127,9 +127,9 @@ export async function runPhase6Tests(): Promise<{ passed: number; failed: number
           'POST',
           '/api/v1/shipments',
           {
-            poId: 'po-001',
+            poId: 'po-2026-001',
             poNumber: 'PO-2026-001',
-            buyerId: 'byr-001',
+            buyerId: 'buy-hm-01',
             buyerName: 'H&M Hennes & Mauritz GBC AB',
             styleNumber: 'TSH-2026-001',
             orderQuantity: 5000,
@@ -157,14 +157,23 @@ export async function runPhase6Tests(): Promise<{ passed: number; failed: number
           'Query Commercial Invoicing ledger with Letter of Credit (LC) and banking records'
         );
 
+        const wrongLot = await makeRequest(
+          'GET', '/api/v1/shipments/verify-gate?poNumber=PO-2026-001&lotReference=UNINSPECTED', undefined, token
+        );
+        const directDispatch = await makeRequest(
+          'PUT', `/api/v1/shipments/${createdShipmentId}/status`, { status: 'GATE_OUT' }, token
+        );
+        assert(wrongLot.status === 200 && !wrongLot.body.data.verified && directDispatch.status === 409,
+          'Quality clearance is lot-specific and gate-out cannot be posted by editing the shipment status');
+
         // 8. Issue New Commercial Invoice
         const createInvoiceRes = await makeRequest(
           'POST',
           '/api/v1/shipments/docs/invoices',
           {
-            poId: 'po-001',
+            poId: 'po-2026-001',
             poNumber: 'PO-2026-001',
-            buyerId: 'byr-001',
+            buyerId: 'buy-hm-01',
             buyerName: 'H&M Hennes & Mauritz GBC AB',
             styleNumber: 'TSH-2026-001',
             lcNumber: 'LC-DE-2026-992011',
@@ -201,7 +210,7 @@ export async function runPhase6Tests(): Promise<{ passed: number; failed: number
           'POST',
           '/api/v1/shipments/docs/packing-lists',
           {
-            poId: 'po-001',
+            poId: 'po-2026-001',
             poNumber: 'PO-2026-001',
             invoiceNumber: createdInvoiceNo,
             containerType: '40FT_HQ',

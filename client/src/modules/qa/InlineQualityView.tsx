@@ -15,7 +15,10 @@ import { SewingDefectRecord, DefectSeverity, GarmentZone } from '../../types/qa'
 import { useToast } from '../../context/ToastContext';
 import { exportToCsv } from '../../utils/exportCsv';
 
-export const InlineQualityView: React.FC = () => {
+import { emptyQualitySetup, qualityPath } from './qualitySetup';
+
+export const InlineQualityView: React.FC<{ factoryId: string; canInspect: boolean }> = ({ factoryId, canInspect }) => {
+  const [setup, setSetup] = useState(emptyQualitySetup);
   const toast = useToast();
   const [defects, setDefects] = useState<SewingDefectRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -24,10 +27,8 @@ export const InlineQualityView: React.FC = () => {
 
   // Defect Log Form
   const [inspectionType, setInspectionType] = useState<'INLINE' | 'ENDLINE'>('INLINE');
-  const [lineId, setLineId] = useState('line-sew-01');
-  const [lineNumber, setLineNumber] = useState('Sewing Line 01 (Polo Shirt Specialist)');
-  const [styleNumber, setStyleNumber] = useState('TSH-2026-001');
-  const [poNumber, setPoNumber] = useState('PO-2026-001');
+  const [lineId, setLineId] = useState('');
+  const [poNumber, setPoNumber] = useState('');
   const [defectCode, setDefectCode] = useState('DEF-ST-03');
   const [defectName, setDefectName] = useState('Skipped Stitch');
   const [severity, setSeverity] = useState<DefectSeverity>('MAJOR');
@@ -36,19 +37,22 @@ export const InlineQualityView: React.FC = () => {
   const [inspectedGarments, setInspectedGarments] = useState(250);
   const [defectQty, setDefectQty] = useState(3);
 
-  const lines = [
-    { id: 'line-sew-01', name: 'Sewing Line 01 (Polo Shirt Specialist)', dhu: 1.6, status: 'GREEN' },
-    { id: 'line-sew-02', name: 'Sewing Line 02 (Graphic Tees High-Speed)', dhu: 1.2, status: 'GREEN' },
-    { id: 'line-sew-03', name: 'Sewing Line 03 (Hoodies & Fleece Complex)', dhu: 3.2, status: 'YELLOW' },
-    { id: 'line-sew-04', name: 'Sewing Line 04 (Activewear & Shorts)', dhu: 1.0, status: 'GREEN' }
-  ];
+  const lines = setup.lines.map(line => {
+    const records = defects.filter(defect => defect.lineId === line.id);
+    const inspected = records.reduce((sum, defect) => sum + defect.inspectedGarments, 0);
+    const dhu = inspected ? Number((100 * records.reduce((sum, defect) => sum + defect.defectQty, 0) / inspected).toFixed(2)) : null;
+    return { ...line, dhu };
+  });
 
   const fetchData = async () => {
     try {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch('/api/v1/qa/inspections', { headers });
-      const json = await res.json();
+      const [settings, json] = await Promise.all([
+        fetch(qualityPath(factoryId, 'setup'), { headers }).then(response => response.json()),
+        fetch(qualityPath(factoryId, 'inspections'), { headers }).then(response => response.json())
+      ]);
+      if (settings.success) setSetup(settings.data);
       if (json.success) {
         setDefects(json.data);
       }
@@ -61,18 +65,13 @@ export const InlineQualityView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
-
-  const handleLineSelect = (id: string, name: string) => {
-    setLineId(id);
-    setLineNumber(name);
-  };
+  }, [factoryId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/qa/inspections', {
+      const res = await fetch(qualityPath(factoryId, 'inspections'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -81,8 +80,6 @@ export const InlineQualityView: React.FC = () => {
         body: JSON.stringify({
           inspectionType,
           lineId,
-          lineNumber,
-          styleNumber,
           poNumber,
           defectCode,
           defectName,
@@ -97,7 +94,7 @@ export const InlineQualityView: React.FC = () => {
       const json = await res.json();
       if (json.success) {
         setShowModal(false);
-        toast.success(`Defect ${defectCode} (${defectName}) logged for ${lineNumber}`, 'Defect Recorded');
+        toast.success(`Defect ${defectCode} (${defectName}) logged for ${lines.find(line => line.id === lineId)?.name ?? "the selected line"}`, 'Defect Recorded');
         fetchData();
       } else {
         toast.error(json.error?.message || 'Failed to log defect', 'Log Error');
@@ -154,12 +151,13 @@ export const InlineQualityView: React.FC = () => {
             Inline & End-Line Sewing Quality Control (DHU Tracker)
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Real-Time Sewing Traffic-Light Line Audits, Critical/Major/Minor Defect Sizing, and Auto-Rework Triggering.
+            View recorded defects and rework for the selected factory.
           </p>
         </div>
 
         <button
           onClick={() => setShowModal(true)}
+          disabled={!canInspect || !setup.lines.length || !setup.orders.length}
           className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
         >
           <Plus className="h-4 w-4" />
@@ -167,42 +165,20 @@ export const InlineQualityView: React.FC = () => {
         </button>
       </div>
 
-      {/* 4 Lines Floor Topology & Traffic-Light Status */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {lines.map((line) => {
-          const isGreen = line.status === 'GREEN';
-          return (
-            <div 
-              key={line.id} 
-              onClick={() => setSelectedLineFilter(selectedLineFilter === line.id ? 'ALL' : line.id)}
-              className={`p-4 rounded-xl border bg-white shadow-sm transition-all cursor-pointer ${
-                selectedLineFilter === line.id 
-                  ? 'border-emerald-600 ring-2 ring-emerald-500/20' 
-                  : 'border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">{line.name.split('(')[0]}</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">{line.name.split('(')[1]?.replace(')', '')}</p>
-                </div>
-                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
-                  isGreen 
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                }`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${isGreen ? 'bg-emerald-600' : 'bg-amber-500'}`} />
-                  {isGreen ? 'GOOD (< 2% DHU)' : 'ALERT (2-4% DHU)'}
-                </span>
-              </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-xs text-slate-500">Live DHU Score</span>
-                <span className="text-base font-extrabold font-mono text-slate-900">{line.dhu}%</span>
-              </div>
-            </div>
-          );
-        })}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {lines.map(line => (
+          <button type="button" key={line.id} aria-label={line.name}
+            aria-pressed={selectedLineFilter === line.id}
+            onClick={() => setSelectedLineFilter(selectedLineFilter === line.id ? 'ALL' : line.id)}
+            className={`rounded-xl border bg-white p-4 text-left shadow-sm ${selectedLineFilter === line.id
+              ? 'border-emerald-600 ring-2 ring-emerald-500/20' : 'border-slate-200 hover:border-slate-300'}`}>
+            <span className="block text-sm font-bold text-slate-900">{line.name}</span>
+            <span className="mt-3 flex justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
+              <span>Recorded DHU</span>
+              <span className="font-semibold">{line.dhu === null ? 'No records' : `${line.dhu}%`}</span>
+            </span>
+          </button>
+        ))}
       </div>
 
       {/* Severity Breakdown Bar */}
@@ -384,13 +360,11 @@ export const InlineQualityView: React.FC = () => {
                 <div>
                   <label className="text-xs font-semibold text-slate-700">Sewing Line</label>
                   <select
-                    value={lineId}
-                    onChange={(e) => {
-                      const selected = lines.find(l => l.id === e.target.value);
-                      if (selected) handleLineSelect(selected.id, selected.name);
-                    }}
+                    aria-label="Sewing line" required value={lineId}
+                    onChange={e => setLineId(e.target.value)}
                     className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
                   >
+                    <option value="">Select a line</option>
                     {lines.map(l => (
                       <option key={l.id} value={l.id}>{l.name.split('(')[0]}</option>
                     ))}
@@ -398,28 +372,13 @@ export const InlineQualityView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Style Number</label>
-                  <input
-                    type="text"
-                    required
-                    value={styleNumber}
-                    onChange={(e) => setStyleNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-700">Linked Buyer PO</label>
-                  <input
-                    type="text"
-                    required
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-              </div>
+              <label className="block text-xs font-semibold text-slate-700">Linked buyer PO
+                <select aria-label="Linked buyer PO" required value={poNumber} onChange={event => setPoNumber(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900">
+                  <option value="">Select a buyer PO</option>
+                  {setup.orders.map(order => <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.styleNumber}</option>)}
+                </select>
+              </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

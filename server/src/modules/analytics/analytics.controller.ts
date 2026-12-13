@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
+import { AuthenticatedRequest, canAccessFactory } from '../../middleware/auth';
 import { z } from 'zod';
 import { store } from '../../services/store';
+import { productionScope } from '../production/productionScope';
 
 // ==========================================
 // Phase 8: System Intelligence & Analytics Controller
@@ -20,13 +22,17 @@ const AcknowledgeAlertSchema = z.object({
   acknowledgedBy: z.string().optional()
 });
 
-export const getOrderTraceability = async (req: Request, res: Response) => {
+export const getOrderTraceability = async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { poNumber } = req.params;
     if (!poNumber) {
       return res.status(400).json({ success: false, error: 'poNumber path parameter is required' });
     }
 
+    const order = store.getAllPurchaseOrders().find(record => record.poNumber === poNumber);
+    if (!order || !canAccessFactory(req.user, order.factoryId)) {
+      return res.status(404).json({ success: false, error: 'Purchase order not found.' });
+    }
     const traceability = store.getOrderTraceability360(poNumber);
     return res.status(200).json({
       success: true,
@@ -108,9 +114,9 @@ export const simulateAlert = async (req: Request, res: Response) => {
   }
 };
 
-export const getDefectsPareto = async (_req: Request, res: Response) => {
+export const getDefectsPareto = async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const pareto = store.getDefectsPareto();
+    const pareto = store.getDefectsPareto(store.getAllSewingDefects().filter(productionScope(req).matchesSewing));
     return res.status(200).json({
       success: true,
       message: 'Top defect Pareto distribution retrieved',

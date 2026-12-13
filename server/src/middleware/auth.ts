@@ -24,19 +24,29 @@ export const authenticateToken = (req: AuthenticatedRequest, res: Response, next
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as UserPayload;
-    req.user = decoded;
-    next();
-  } catch (err: any) {
+    const user = store.findUserById(decoded.id);
+    const role = user && store.getRoleByCode(user.roleCode);
+    if (!user?.isActive || !role) throw new Error('Account unavailable');
+    req.user = {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      roleCode: user.roleCode,
+      permissions: role.permissions,
+      factoryIds: user.factoryIds
+    };
+  } catch {
     return res.status(403).json({
       success: false,
-      error: {
-        code: 'FORBIDDEN',
-        message: 'Invalid or expired access token.',
-        details: err.message
-      }
+      error: { code: 'FORBIDDEN', message: 'Session expired or no longer authorized.' }
     });
   }
+  next();
 };
+
+export function canAccessFactory(user: UserPayload | undefined, factoryId: string): boolean {
+  return user?.roleCode === 'SUPER_ADMIN' || user?.factoryIds.includes(factoryId) === true;
+}
 
 export const requirePermission = (requiredPermission: string) => {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {

@@ -1,7 +1,6 @@
 # GarmentERP BD — Bangladesh Garment Manufacturing ERP & Quality Management System
 
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald)](https://github.com/naimuropu-cell/GarmentERP-BD)
-[![Phases](https://img.shields.io/badge/Phases%201--8-100%25%20Enterprise%20Complete-emerald)](https://github.com/naimuropu-cell/GarmentERP-BD)
 [![SQA Tests](https://img.shields.io/badge/SQA%20Tests-96%2F96%20Passed-brightgreen)](https://github.com/naimuropu-cell/GarmentERP-BD)
 [![License](https://img.shields.io/badge/License-Proprietary%20%2F%20MIT-violet)](https://github.com/naimuropu-cell/GarmentERP-BD)
 
@@ -39,17 +38,39 @@ React 18 + TypeScript + Vite + Tailwind CSS (Client SPA)
                      ↓
    Node.js + Express + TypeScript + Zod (Backend API)
                      ↓
-         Prisma ORM & PostgreSQL
+      PostgreSQL or in-memory demo store
                      ↓
          Audit Trail & SQA Suites
 ```
 
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Lucide Icons, Two-Tier Menubar Navigation, Command Palette, Global Toast HUD, RFC-4180 CSV Exporters, Printable Customs Slips.
 - **Backend**: Node.js, Express.js, TypeScript, JWT with Refresh Tokens, bcrypt, Zod validation, Chained SHA-256 Audit Logger.
-- **Database**: Prisma ORM, Multi-tenant Bangladesh Factory Schema (PostgreSQL/SQLite compatible).
+- **Database**: The API can store a transactional snapshot in PostgreSQL. The Prisma schema remains a reference for relational modeling.
 - **SQA & Testing**: 8 Postman Collections, 96 Automated Integration Tests (100% Pass rate across all 8 phases).
 
 ---
+
+## PostgreSQL pilot setup
+
+Start the API from `server/` with `DATABASE_URL` set to a dedicated PostgreSQL database. The database should belong to one company group. Keep the backend on the same origin as the frontend, or set `ERP_WEB_ORIGIN` to the frontend origin when using a separate API origin.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `NODE_ENV=production` | Requires PostgreSQL and distinct access and refresh token secrets. Existing demo accounts and inspection defaults are unavailable. |
+| `DATABASE_URL` | PostgreSQL connection URL. The API initializes its state table and needs permission to create it on the first launch. |
+| `JWT_SECRET`, `JWT_REFRESH_SECRET` | Distinct, randomly generated values of at least 32 characters. Keep the same secrets across application instances. |
+| `ERP_COMPANY_NAME`, `ERP_ADMIN_EMAIL`, `ERP_ADMIN_PASSWORD` | Create the first administrator and company in an empty database. Use at least 16 characters for the password. Remove the bootstrap password from the runtime configuration after the first successful start. |
+| `ERP_SEED_DEMO=true` | Opt-in sample records for a new database in development mode only. Use a development database for this. |
+
+Run `npm ci`, `npm run build`, and `npm start` inside `server/`. Set `GARMENTERP_API_TARGET` for the Vite development server if the API uses a port other than 5000. For a disposable development demo, omit `DATABASE_URL` and run the backend and Vite development server as before. The browser signs in through the API. Use `NODE_ENV=test node scripts/test-all.js` from the repository root after the server build for the seeded integration tests.
+
+PostgreSQL currently stores a company snapshot and serializes requests that modify it. This preserves the existing application model and supports persistence through restarts. A normalized schema, load testing, complete module-by-module factory isolation, backup restoration drills, and buyer acceptance remain enterprise rollout work. See the [readiness roadmap](docs/BD_ENTERPRISE_READINESS.md).
+
+## Excel purchase order import
+
+Open **Buyer orders → Import Excel** and download the workbook template. Fill in the **Purchase Orders** worksheet with one row per PO, color, and size. Use existing buyer codes and style numbers, the style's configured colors and sizes, and an Excel date cell or a `YYYY-MM-DD` date. Keep the buyer, style, ex-factory date, and USD price consistent across rows for the same PO.
+
+Preview the workbook to see grouped quantities and totals. For a buyer workbook with different headers, match the first-row headers to the eight import fields and preview again. If any row has an error, correct the workbook and preview it again. Saving creates draft orders in the selected factory and rechecks the batch for duplicate PO numbers or changes to master data. Each workbook can contain up to 200 data rows and must be an `.xlsx` file of at most 2 MB.
 
 ## 📁 Repository Structure
 

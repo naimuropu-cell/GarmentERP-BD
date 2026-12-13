@@ -9,7 +9,10 @@ import {
 } from 'lucide-react';
 import { FabricRelaxationRecord, CutOrder, CutBundle } from '../../types/production';
 
-export const CuttingView: React.FC = () => {
+import { emptySetup, productionPath } from './productionSetup';
+
+export const CuttingView: React.FC<{ factoryId: string; canCut: boolean }> = ({ factoryId, canCut }) => {
+  const [setup, setSetup] = useState(emptySetup);
   const [relaxations, setRelaxations] = useState<FabricRelaxationRecord[]>([]);
   const [cutOrders, setCutOrders] = useState<CutOrder[]>([]);
   const [bundles, setBundles] = useState<CutBundle[]>([]);
@@ -26,14 +29,15 @@ export const CuttingView: React.FC = () => {
   const [color, setColor] = useState('Navy Blue');
   const [weightGsm, setWeightGsm] = useState(185);
   const [rollLengthMeters, setRollLengthMeters] = useState(130);
-  const [warehouseBin, setWarehouseBin] = useState('R-A1-02');
+  const [warehouseBin, setWarehouseBin] = useState('');
   const [durationHours, setDurationHours] = useState(24);
 
   // Cut Order Form
   const [cutNumber, setCutNumber] = useState(`CUT-${Date.now().toString().slice(-4)}`);
-  const [poNumber, setPoNumber] = useState('PO-2026-001');
-  const [styleNumber, setStyleNumber] = useState('TSH-2026-001');
-  const [styleName, setStyleName] = useState('Men’s Regular Pique Polo Shirt');
+  const [poNumber, setPoNumber] = useState('');
+  const [cuttingTableId, setCuttingTableId] = useState('');
+  const [cutQuantities, setCutQuantities] = useState<number[]>([]);
+  const selectedOrder = setup.orders.find(order => order.poNumber === poNumber);
   const [markerLength, setMarkerLength] = useState(7.8);
   const [pliesCount, setPliesCount] = useState(80);
   const [markerEfficiency, setMarkerEfficiency] = useState(89.5);
@@ -44,12 +48,14 @@ export const CuttingView: React.FC = () => {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
-      const [rlxRes, cutRes, bndRes] = await Promise.all([
-        fetch('/api/v1/production/relaxation', { headers }).then(r => r.json()),
-        fetch('/api/v1/production/cut-orders', { headers }).then(r => r.json()),
-        fetch('/api/v1/production/bundles', { headers }).then(r => r.json())
+      const [setupRes, rlxRes, cutRes, bndRes] = await Promise.all([
+        fetch(productionPath(factoryId, 'setup'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'relaxation'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'cut-orders'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'bundles'), { headers }).then(r => r.json())
       ]);
 
+      if (setupRes.success) setSetup(setupRes.data);
       if (rlxRes.success) setRelaxations(rlxRes.data);
       if (cutRes.success) setCutOrders(cutRes.data);
       if (bndRes.success) setBundles(bndRes.data);
@@ -62,19 +68,20 @@ export const CuttingView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
   const handleStartRelaxation = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/production/relaxation', {
+      const res = await fetch(productionPath(factoryId, 'relaxation'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
+          factoryId,
           rollNumber,
           fabricLot,
           fabricType,
@@ -101,7 +108,7 @@ export const CuttingView: React.FC = () => {
   const handleCompleteRelaxation = async (id: string) => {
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch(`/api/v1/production/relaxation/${id}/complete`, {
+      const res = await fetch(productionPath(factoryId, `relaxation/${id}/complete`), {
         method: 'PUT',
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
@@ -120,7 +127,7 @@ export const CuttingView: React.FC = () => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/production/cut-orders', {
+      const res = await fetch(productionPath(factoryId, 'cut-orders'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -129,16 +136,13 @@ export const CuttingView: React.FC = () => {
         body: JSON.stringify({
           cutNumber,
           poNumber,
-          styleNumber,
-          styleName,
+          cuttingTableId,
           markerLengthMeters: Number(markerLength),
           pliesCount: Number(pliesCount),
           markerEfficiencyPercent: Number(markerEfficiency),
-          colorSizeBreakdown: [
-            { color: 'White', size: 'S', plannedPcs: 500 },
-            { color: 'White', size: 'M', plannedPcs: 1000 },
-            { color: 'White', size: 'L', plannedPcs: 1000 }
-          ]
+          colorSizeBreakdown: selectedOrder?.colorSizeBreakdown.map((row, index) => ({
+            color: row.color, size: row.size, plannedPcs: cutQuantities[index] ?? 0
+          })).filter(row => row.plannedPcs > 0)
         })
       });
 
@@ -157,7 +161,7 @@ export const CuttingView: React.FC = () => {
   const handleGenerateBundles = async (cutOrderId: string) => {
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch(`/api/v1/production/cut-orders/${cutOrderId}/bundles`, {
+      const res = await fetch(productionPath(factoryId, `cut-orders/${cutOrderId}/bundles`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -195,6 +199,7 @@ export const CuttingView: React.FC = () => {
         <div className="flex gap-2">
           <button
             onClick={() => setShowRlxModal(true)}
+            disabled={!canCut || !setup.bins.length}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg shadow cursor-pointer transition"
           >
             <Clock className="h-4 w-4" />
@@ -202,6 +207,7 @@ export const CuttingView: React.FC = () => {
           </button>
           <button
             onClick={() => setShowCutModal(true)}
+            disabled={!canCut || !setup.orders.length || !setup.cuttingTables.length}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow cursor-pointer transition"
           >
             <Plus className="h-4 w-4" />
@@ -273,6 +279,7 @@ export const CuttingView: React.FC = () => {
                     {!isReady && (
                       <button
                         onClick={() => handleCompleteRelaxation(r.id)}
+                        disabled={!canCut}
                         className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold rounded cursor-pointer transition"
                       >
                         Force Complete
@@ -344,6 +351,7 @@ export const CuttingView: React.FC = () => {
                   <td className="p-3 text-center">
                     <button
                       onClick={() => handleGenerateBundles(cut.id)}
+                      disabled={!canCut || cut.bundles.length > 0}
                       className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] rounded transition shadow cursor-pointer flex items-center gap-1 mx-auto"
                     >
                       <QrCode className="h-3 w-3" />
@@ -509,13 +517,11 @@ export const CuttingView: React.FC = () => {
 
               <div>
                 <label className="text-xs font-medium text-slate-300">Warehouse Bin Coordinate</label>
-                <input
-                  type="text"
-                  required
-                  value={warehouseBin}
-                  onChange={(e) => setWarehouseBin(e.target.value)}
-                  className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white font-mono focus:outline-none focus:border-indigo-500"
-                />
+                <select aria-label="Warehouse bin" required value={warehouseBin} onChange={e => setWarehouseBin(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                  <option value="">Select a bin</option>
+                  {setup.bins.map(bin => <option key={bin.code} value={bin.code}>{bin.code} · {bin.name}</option>)}
+                </select>
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
@@ -541,7 +547,7 @@ export const CuttingView: React.FC = () => {
       {/* Modal: Create Cut Order */}
       {showCutModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative space-y-4">
+          <div className="max-h-[90vh] overflow-auto bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative space-y-4">
             <button onClick={() => setShowCutModal(false)} className="absolute right-4 top-4 text-slate-400 hover:text-white">
               <X className="h-5 w-5" />
             </button>
@@ -567,37 +573,35 @@ export const CuttingView: React.FC = () => {
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-300">Linked Buyer PO</label>
-                  <input
-                    type="text"
-                    required
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
-                  />
+                  <select aria-label="Linked buyer PO" required value={poNumber}
+                    onChange={e => { setPoNumber(e.target.value); setCutQuantities([]); }}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                    <option value="">Select a buyer PO</option>
+                    {setup.orders.map(order => <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.styleNumber}</option>)}
+                  </select>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-300">Style Number</label>
-                  <input
-                    type="text"
-                    required
-                    value={styleNumber}
-                    onChange={(e) => setStyleNumber(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white font-mono focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-300">Style Description</label>
-                  <input
-                    type="text"
-                    value={styleName}
-                    onChange={(e) => setStyleName(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
+              <label className="block text-xs font-medium text-slate-300">Cutting table
+                <select required value={cuttingTableId} onChange={e => setCuttingTableId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                  <option value="">Select a table</option>
+                  {setup.cuttingTables.map(table => <option key={table.id} value={table.id}>{table.name}</option>)}
+                </select>
+              </label>
+              {selectedOrder && <fieldset className="grid max-h-44 grid-cols-2 gap-2 overflow-auto text-xs text-slate-300">
+                <legend className="mb-1 font-semibold">Pieces by color and size</legend>
+                {selectedOrder.colorSizeBreakdown.map((row, index) => (
+                  <label key={index}>{row.color} · {row.size} · {row.quantity} ordered
+                    <input type="number" min={0} step={1} value={cutQuantities[index] ?? 0}
+                      className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 text-white"
+                      onChange={e => setCutQuantities(current => {
+                        const next = [...current];
+                        next[index] = Number(e.target.value);
+                        return next;
+                      })} />
+                  </label>
+                ))}
+              </fieldset>}
 
               <div className="grid grid-cols-3 gap-3">
                 <div>

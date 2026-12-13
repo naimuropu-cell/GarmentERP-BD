@@ -14,7 +14,7 @@ export interface OrderMilestone {
   actor?: string;
   summary: string;
   metrics?: Record<string, any>;
-  passedQualityGate: boolean;
+  passedQualityGate?: boolean;
 }
 
 export interface OrderTraceability360 {
@@ -33,10 +33,10 @@ export interface OrderTraceability360 {
 
 export interface LineEfficiencyMetric {
   lineNumber: string;
-  efficiencyPercent: number;
+  efficiencyPercent: number | null;
   outputPcs: number;
   targetPcs: number;
-  dhuPercent: number;
+  dhuPercent: number | null;
 }
 
 export interface ExecutiveBiSummary {
@@ -48,34 +48,34 @@ export interface ExecutiveBiSummary {
     activeProductionOrders: number;
   };
   efficiency: {
-    overallOeePercentage: number;
-    availabilityPercentage: number;
-    performancePercentage: number;
-    qualityPercentage: number;
+    overallOeePercentage: number | null;
+    availabilityPercentage: number | null;
+    performancePercentage: number | null;
+    qualityPercentage: number | null;
     activeLinesCount: number;
     linesEfficiency: LineEfficiencyMetric[];
   };
   quality: {
-    factoryDhuPercentage: number;
-    aqlPassRatePercentage: number;
+    factoryDhuPercentage: number | null;
+    aqlPassRatePercentage: number | null;
     reworkResolvedCount: number;
     capaActiveCount: number;
   };
   workforce: {
     enrolledEmployees: number;
     presentToday: number;
-    attendanceRatePercentage: number;
+    attendanceRatePercentage: number | null;
     overtimeHoursToday: number;
   };
   machinery: {
     totalFleetMachines: number;
     operationalCount: number;
     breakdownCount: number;
-    operationalUptimePercentage: number;
+    operationalUptimePercentage: number | null;
   };
   compliance: {
     rating: string;
-    lastAuditScore: number;
+    lastAuditScore: number | null;
     criticalFindings: number;
   };
 }

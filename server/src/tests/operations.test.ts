@@ -158,6 +158,18 @@ export async function runPhase7Tests(): Promise<{ passed: number; failed: number
           'Automated Factory Payroll Engine: Enforce 2x Hourly Basic Overtime Rate (BD Labor Act 2006)'
         );
 
+        const emptyPeriod = await makeRequest('POST', '/api/v1/operations/hr/payroll/calculate', { monthYear: '2026-07' }, token);
+        const repeatedPeriod = await makeRequest('POST', '/api/v1/operations/hr/payroll/calculate', { monthYear: 'July 2026' }, token);
+        const invalidPeriod = await makeRequest('POST', '/api/v1/operations/hr/payroll/calculate', { monthYear: '2026-99' }, token);
+        assert(
+          emptyPeriod.status === 201 && emptyPeriod.body.data.length > 0 &&
+          emptyPeriod.body.data.every((record: any) => !record.overtimeHours && record.paymentStatus === 'PENDING_APPROVAL' && !record.disbursedAt) &&
+          JSON.stringify(emptyPeriod.body.data.map((record: any) => record.id)) ===
+            JSON.stringify(repeatedPeriod.body.data.map((record: any) => record.id)) &&
+          invalidPeriod.status === 400,
+          'Payroll isolates the pay period, preserves draft IDs on retry and rejects invalid months'
+        );
+
         // 8. Query Machinery Assets
         const machinesRes = await makeRequest('GET', '/api/v1/operations/maintenance/machines', undefined, token);
         assert(

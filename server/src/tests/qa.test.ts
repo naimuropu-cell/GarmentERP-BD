@@ -61,6 +61,7 @@ export function runQaTests(): Promise<{ passed: number; failed: number }> {
         // 120 yards, 60 in width, 4 defect pts -> (4 * 3600) / (120 * 60) = 2.0 pts/100 sq yds
         const newRollPass = await request('POST', '/api/v1/qa/fabric-4point', {
           rollNumber: `ROL-TEST-${Date.now().toString().slice(-4)}`,
+          factoryId: 'fac-dhaka-01',
           fabricLot: 'LOT-TEST-PASS',
           fabricType: '100% Cotton Single Jersey 160 GSM',
           inspectedLengthYards: 120,
@@ -82,6 +83,7 @@ export function runQaTests(): Promise<{ passed: number; failed: number }> {
         // 100 yards, 50 in width, 50 defect pts -> (50 * 3600) / (100 * 50) = 36.0 pts/100 sq yds
         const newRollFail = await request('POST', '/api/v1/qa/fabric-4point', {
           rollNumber: `ROL-TEST-FAIL-${Date.now().toString().slice(-4)}`,
+          factoryId: 'fac-dhaka-01',
           fabricLot: 'LOT-TEST-REJ',
           fabricType: 'Spandex Interlock 220 GSM',
           inspectedLengthYards: 100,
@@ -216,6 +218,50 @@ export function runQaTests(): Promise<{ passed: number; failed: number }> {
           aqlRes.data.data.overallResult === 'ACCEPTED_PASS',
           'ISO 2859-1 Level II Normal Sampling accurately calculates Sample Size (315 pcs), Ac 14/Re 15, and issues ACCEPTED_PASS Certificate'
         );
+
+        const adminToken = token;
+        const gaziOrder = await request('POST', '/api/v1/orders/po', {
+          poNumber: 'QA-GAZI-01', buyerId: 'buy-hm-01', styleId: 'stl-polo-01', factoryId: 'fac-gazipur-02',
+          unitPriceUsd: 8, exFactoryDeliveryDate: '2027-04-10',
+          colorSizeBreakdown: [{ color: 'Jet Black', size: 'M', quantity: 300 }]
+        });
+        const gaziDefect = {
+          inspectionType: 'INLINE', lineId: 'line-gazi-01', poNumber: gaziOrder.data.data.poNumber,
+          defectCode: 'GAZI-ONLY', defectName: 'Gazipur seam defect', severity: 'MAJOR',
+          zone: 'HEM', inspectedGarments: 20, defectQty: 2
+        };
+        const savedDefect = await request('POST', '/api/v1/qa/inspections', gaziDefect);
+        const mixed = await request('POST', '/api/v1/qa/inspections', { ...gaziDefect, lineId: 'line-sew-01' });
+        const fabric = await request('POST', '/api/v1/qa/fabric-4point', {
+          factoryId: 'fac-gazipur-02', rollNumber: 'GAZI-ROLL', fabricLot: 'SHARED-LOT', fabricType: 'Knit',
+          inspectedLengthYards: 50, fabricWidthInches: 60,
+          defectsSize1Count: 0, defectsSize2Count: 0, defectsSize3Count: 0, defectsSize4Count: 0
+        });
+        const scopedFabric = await request('GET', '/api/v1/qa/fabric-4point?factoryId=fac-dhaka-01');
+        const scopedAql = await request('GET', '/api/v1/qa/aql?factoryId=fac-gazipur-02');
+        assert(savedDefect.status === 201 && mixed.status === 404 && fabric.status === 201 &&
+          !scopedFabric.data.data.some((row: any) => row.id === fabric.data.data.id) && scopedAql.data.count === 0,
+          'Factory QA scopes fabric inspections and AQL and rejects cross-factory order and line references');
+
+        const restricted = await request('POST', '/api/v1/auth/register', {
+          email: 'qa-savar@example.com', password: 'SavarQa123!', fullName: 'Savar QA',
+          roleCode: 'QA_MANAGER', factoryIds: ['fac-dhaka-01']
+        }, adminToken);
+        const savarLogin = await request('POST', '/api/v1/auth/login', {
+          email: 'qa-savar@example.com', password: 'SavarQa123!'
+        }, adminToken);
+        const savarToken = savarLogin.data.data.accessToken;
+        const gaziRework = (await request('GET', '/api/v1/qa/rework-orders')).data.data
+          .find((record: any) => record.defectId === savedDefect.data.data.id);
+        const blocked = await request('PUT', `/api/v1/qa/rework-orders/${gaziRework.id}/status`, { status: 'IN_REPAIR' }, savarToken);
+        const blockedCapa = await request('PUT', `/api/v1/qa/capa/${newCapaRes.data.data.id}/verify?factoryId=fac-gazipur-02`,
+          { signature: 'TEST' }, adminToken);
+        const scopedDefects = await request('GET', '/api/v1/qa/inspections', undefined, savarToken);
+        const pareto = await request('GET', '/api/v1/analytics/defects-pareto', undefined, savarToken);
+        assert(restricted.status === 201 && blocked.status === 404 && blockedCapa.status === 404 &&
+          scopedDefects.data.data.every((record: any) => record.defectCode !== 'GAZI-ONLY') &&
+          pareto.data.data.every((record: any) => record.defectName !== gaziDefect.defectName),
+          'A factory-scoped QA manager cannot access foreign defects or rework, including through quality analytics');
 
       } catch (err: any) {
         console.error('Test Execution Error:', err);

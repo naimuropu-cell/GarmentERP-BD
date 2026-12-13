@@ -88,6 +88,7 @@ export interface Shipment {
   shipmentTrackingNumber: string;
   poId: string;
   poNumber: string;
+  lotReference?: string;
   buyerId: string;
   buyerName: string;
   styleNumber: string;

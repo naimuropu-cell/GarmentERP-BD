@@ -93,6 +93,7 @@ export interface CostingSheet {
 
 export interface BOMItem {
   id: string;
+  sku?: string;
   itemType: 'FABRIC' | 'TRIM' | 'ACCESSORY' | 'PACKAGING';
   itemName: string;
   specification: string;
@@ -122,9 +123,18 @@ export interface POColorSizeQuantity {
   quantity: number;
 }
 
+export interface OrderAction {
+  id: string;
+  title: string;
+  owner: string;
+  dueDate: string;
+  completedAt?: string;
+}
+
 export interface BuyerPurchaseOrder {
   id: string;
   poNumber: string;
+  actions?: OrderAction[];
   buyerId: string;
   buyerName: string;
   styleId: string;

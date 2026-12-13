@@ -123,6 +123,7 @@ export interface StockTransaction {
   type: 'RECEIVE_GRN' | 'ISSUE_TO_LINE' | 'TRANSFER' | 'ADJUSTMENT' | 'RETURN_SUPPLIER';
   sku: string;
   itemName: string;
+  warehouseId?: string;
   fromWarehouse?: string;
   toWarehouse?: string;
   targetLine?: string;

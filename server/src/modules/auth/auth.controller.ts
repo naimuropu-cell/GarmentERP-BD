@@ -98,7 +98,7 @@ export class AuthController {
       });
 
       const factories = store.getFactories()
-        .filter(f => user.factoryIds.includes(f.id))
+        .filter(f => user.roleCode === 'SUPER_ADMIN' || user.factoryIds.includes(f.id))
         .map(f => ({ id: f.id, name: f.name, code: f.code, division: f.division }));
 
       return res.status(200).json({
@@ -131,7 +131,7 @@ export class AuthController {
   }
 
   // Register
-  public static async register(req: Request, res: Response) {
+  public static async register(req: AuthenticatedRequest, res: Response) {
     try {
       const validation = registerSchema.safeParse(req.body);
       if (!validation.success) {
@@ -146,6 +146,10 @@ export class AuthController {
       }
 
       const { email, password, fullName, phone, roleCode, factoryIds } = validation.data;
+      const role = store.getRoleByCode(roleCode as SystemRoleCode);
+      if (!role || factoryIds?.some(id => !store.getFactoryById(id))) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_ACCESS', message: 'Choose a valid role and factory.' } });
+      }
       const existingUser = store.findUserByEmail(email);
 
       if (existingUser) {
@@ -160,7 +164,7 @@ export class AuthController {
 
       const defaultFactoryIds = factoryIds && factoryIds.length > 0
         ? factoryIds
-        : [store.getFactories()[0].id];
+        : store.getFactories().slice(0, 1).map(factory => factory.id);
 
       const salt = bcrypt.genSaltSync(10);
       const newUser = store.createUser({
@@ -175,9 +179,9 @@ export class AuthController {
 
       store.addAuditLog({
         id: `audit-${Date.now()}`,
-        userId: newUser.id,
-        userEmail: newUser.email,
-        userName: newUser.fullName,
+        userId: req.user?.id ?? null,
+        userEmail: req.user?.email,
+        userName: req.user?.fullName,
         action: 'CREATE',
         entityName: 'UserAccount',
         entityId: newUser.id,
@@ -269,7 +273,7 @@ export class AuthController {
 
     const role = store.getRoleByCode(user.roleCode);
     const factories = store.getFactories()
-      .filter(f => user.factoryIds.includes(f.id))
+      .filter(f => user.roleCode === 'SUPER_ADMIN' || user.factoryIds.includes(f.id))
       .map(f => ({ id: f.id, name: f.name, code: f.code, division: f.division }));
 
     return res.status(200).json({

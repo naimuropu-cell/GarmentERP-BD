@@ -1,4 +1,7 @@
 import bcrypt from 'bcryptjs';
+import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { payrollPeriod } from './payrollPeriod';
 import { PREDEFINED_ROLES } from '../config/constants';
 import { AuditLogEntry, SystemRoleCode, UserPayload } from '../types';
 import { 
@@ -148,7 +151,8 @@ export interface CompanyRecord {
   factories: FactoryRecord[];
 }
 
-class SystemStore {
+export class SystemStore {
+  private demoData = false;
   private company!: CompanyRecord;
   private users: UserRecord[] = [];
   private auditLogs: AuditLogEntry[] = [];
@@ -188,8 +192,36 @@ class SystemStore {
   private complianceAudits: ComplianceAudit[] = [];
   private systemAlerts: SystemAlert[] = [];
 
-  constructor() {
-    this.initializeData();
+  constructor(seedDemo = true) {
+    this.demoData = seedDemo;
+    if (seedDemo) this.initializeData();
+  }
+
+  public bootstrap(companyName: string, adminEmail: string, adminPassword: string) {
+    this.company = {
+      id: randomUUID(), name: companyName, code: 'ERP', country: 'Bangladesh',
+      taxNumber: '', headquarters: '', factories: []
+    };
+    this.createUser({
+      email: adminEmail, fullName: 'System Administrator', phone: '',
+      roleCode: 'SUPER_ADMIN', factoryIds: [], isActive: true,
+      passwordHash: bcrypt.hashSync(adminPassword, 12)
+    });
+  }
+
+  public snapshot(): string {
+    return JSON.stringify({ ...this, refreshTokens: [...this.refreshTokens] });
+  }
+
+  public static fromSnapshot(data: Record<string, unknown>): SystemStore {
+    const instance = new SystemStore(false);
+    for (const property of Object.keys(instance)) {
+      if (property !== 'refreshTokens' && Object.hasOwn(data, property)) {
+        Object.assign(instance, { [property]: data[property] });
+      }
+    }
+    if (Array.isArray(data.refreshTokens)) instance.refreshTokens = new Map(data.refreshTokens);
+    return instance;
   }
 
   private initializeData() {
@@ -1122,7 +1154,7 @@ class SystemStore {
     ];
 
     // 15. Pre-seed Sewing Hourly Tracking
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date());
     this.sewingHourlyLogs = [
       { id: 'shl-01', lineId: 'line-sew-01', lineNumber: 'Sewing Line 01 (Polo Shirt)', date: todayStr, hourSlot: '09:00 - 10:00', styleNumber: 'TSH-2026-001', poNumber: 'PO-2026-001', targetQty: 120, actualQty: 116, rejectedQty: 2, efficiencyPercent: 96.6, operatorCount: 38, helperCount: 10, smv: 14.5, recordedBy: 'Sultan Mahmud (Line Supervisor)', timestamp: `${todayStr}T10:02:00Z` },
       { id: 'shl-02', lineId: 'line-sew-01', lineNumber: 'Sewing Line 01 (Polo Shirt)', date: todayStr, hourSlot: '10:00 - 11:00', styleNumber: 'TSH-2026-001', poNumber: 'PO-2026-001', targetQty: 120, actualQty: 122, rejectedQty: 1, efficiencyPercent: 101.6, operatorCount: 38, helperCount: 10, smv: 14.5, recordedBy: 'Sultan Mahmud (Line Supervisor)', timestamp: `${todayStr}T11:01:00Z` },
@@ -1192,6 +1224,7 @@ class SystemStore {
     this.fabricInspections = [
       {
         id: 'f4p-001',
+        factoryId: factoryDhakaId,
         rollNumber: 'ROL-PTM-8891',
         fabricLot: 'LOT-PTM-2026-A',
         fabricType: '100% Combed Cotton Pique 185 GSM',
@@ -1210,6 +1243,7 @@ class SystemStore {
       },
       {
         id: 'f4p-002',
+        factoryId: factoryDhakaId,
         rollNumber: 'ROL-HMD-1042',
         fabricLot: 'LOT-HMD-2026-B',
         fabricType: 'Heavyweight Cotton Fleece 320 GSM',
@@ -1228,6 +1262,7 @@ class SystemStore {
       },
       {
         id: 'f4p-003',
+        factoryId: factoryDhakaId,
         rollNumber: 'ROL-REJ-9901',
         fabricLot: 'LOT-TC-FAIL-09',
         fabricType: 'Polyester Cotton Single Jersey 160 GSM',
@@ -1432,9 +1467,9 @@ class SystemStore {
     const seedInvoice: CommercialInvoice = {
       id: 'inv-001',
       invoiceNumber: 'EXP-INV-2026-0042',
-      poId: 'po-001',
+      poId: 'po-2026-001',
       poNumber: 'PO-2026-001',
-      buyerId: 'byr-001',
+      buyerId: 'buy-hm-01',
       buyerName: 'H&M Hennes & Mauritz GBC AB',
       styleNumber: 'TSH-2026-001',
       lcNumber: 'LC-SE-2026-881920',
@@ -1455,7 +1490,7 @@ class SystemStore {
     const seedPackingList: PackingList = {
       id: 'pl-001',
       packingListNumber: 'EXP-PL-2026-0042',
-      poId: 'po-001',
+      poId: 'po-2026-001',
       poNumber: 'PO-2026-001',
       invoiceNumber: 'EXP-INV-2026-0042',
       totalCartons: 84,
@@ -1515,9 +1550,9 @@ class SystemStore {
     this.shipments.push({
       id: 'shp-001',
       shipmentTrackingNumber: 'SHP-2026-0001',
-      poId: 'po-001',
+      poId: 'po-2026-001',
       poNumber: 'PO-2026-001',
-      buyerId: 'byr-001',
+      buyerId: 'buy-hm-01',
       buyerName: 'H&M Hennes & Mauritz GBC AB',
       styleNumber: 'TSH-2026-001',
       orderQuantity: 5000,
@@ -1896,7 +1931,7 @@ class SystemStore {
   public createUser(user: Omit<UserRecord, 'id' | 'createdAt'>): UserRecord {
     const newUser: UserRecord = {
       ...user,
-      id: `usr-${Date.now()}`,
+      id: `usr-${randomUUID()}`,
       createdAt: new Date().toISOString()
     };
     this.users.push(newUser);
@@ -2077,7 +2112,7 @@ class SystemStore {
   public createPurchaseOrder(poData: Omit<BuyerPurchaseOrder, 'id' | 'createdAt' | 'updatedAt'>): BuyerPurchaseOrder {
     const newPO: BuyerPurchaseOrder = {
       ...poData,
-      id: `po-${Date.now()}`,
+      id: `po-${randomUUID()}`,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -2173,9 +2208,36 @@ class SystemStore {
   }
 
   public createGRN(data: Omit<GoodsReceivedNote, 'id' | 'createdAt'>): GoodsReceivedNote {
+    const previous = this.grns.find(receipt => receipt.grnNumber === data.grnNumber);
+    if (previous) {
+      if (previous.spoNumber === data.spoNumber && previous.challanNumber === data.challanNumber &&
+          previous.warehouseId === data.warehouseId && previous.qcInspectionStatus === data.qcInspectionStatus &&
+          JSON.stringify(previous.items) === JSON.stringify(data.items)) return previous;
+      throw new Error('GRN number already belongs to a different receipt.');
+    }
+    const supplierOrder = this.supplierPurchaseOrders.find(order => order.spoNumber === data.spoNumber);
+    if (!supplierOrder || supplierOrder.status === 'CANCELLED') throw new Error('Select an open supplier order.');
+    if (!data.items.length || data.items.some(item => !item.sku || !item.lotNumber || !item.binCode ||
+        ![item.receivedQty, item.acceptedQty, item.rejectedQty].every(Number.isFinite) || item.receivedQty <= 0 ||
+        item.acceptedQty < 0 || item.rejectedQty < 0 || item.acceptedQty + item.rejectedQty > item.receivedQty ||
+        (data.qcInspectionStatus === 'PASSED' && item.acceptedQty + item.rejectedQty !== item.receivedQty))) {
+      throw new Error('Each receipt item requires a lot, bin and valid received, accepted and rejected quantities.');
+    }
+    const acceptedBySku = new Map<string, number>();
+    if (data.qcInspectionStatus === 'PASSED') {
+      for (const item of data.items) {
+        const ordered = supplierOrder.items.find(line => line.sku === item.sku && line.unit === item.unit);
+        const accepted = (acceptedBySku.get(item.sku) ?? 0) + item.acceptedQty;
+        if (!ordered || accepted + ordered.deliveredQty > ordered.orderedQty) {
+          throw new Error('Accepted quantities and units must match the remaining supplier order.');
+        }
+        acceptedBySku.set(item.sku, accepted);
+      }
+    }
+
     const newGRN: GoodsReceivedNote = {
       ...data,
-      id: `grn-${Date.now()}`,
+      id: `grn-${randomUUID()}`,
       createdAt: new Date().toISOString()
     };
     this.grns.push(newGRN);
@@ -2183,7 +2245,9 @@ class SystemStore {
     // If inspection passed, update inventory and post StockTransaction
     if (newGRN.qcInspectionStatus === 'PASSED') {
       newGRN.items.forEach(item => {
-        let stock = this.stockInventory.find(s => s.sku === item.sku && s.warehouseId === newGRN.warehouseId);
+        if (item.acceptedQty === 0) return;
+        let stock = this.stockInventory.find(s => s.sku === item.sku && s.warehouseId === newGRN.warehouseId &&
+          s.binCode === item.binCode && s.lotNumber === item.lotNumber && s.unit === item.unit && s.shadeBand === item.shadeBand);
         if (stock) {
           stock.totalQty += item.acceptedQty;
           stock.availableQty += item.acceptedQty;
@@ -2223,10 +2287,14 @@ class SystemStore {
           referenceDoc: newGRN.grnNumber,
           performedBy: newGRN.receivedBy,
           reason: `GRN inbound receipt against SPO ${newGRN.spoNumber}`,
+          warehouseId: newGRN.warehouseId,
           timestamp: new Date().toISOString()
         };
         this.stockTransactions.unshift(tx);
       });
+      for (const line of supplierOrder.items) line.deliveredQty += acceptedBySku.get(line.sku) ?? 0;
+      supplierOrder.status = supplierOrder.items.every(line => line.deliveredQty >= line.orderedQty)
+        ? 'DELIVERED' : 'PARTIALLY_DELIVERED';
     }
 
     return newGRN;
@@ -2244,15 +2312,18 @@ class SystemStore {
   public issueStockToLine(params: {
     sku: string;
     warehouseId?: string;
+    stockId?: string;
     quantity: number;
     targetLine: string;
     referenceDoc: string;
     performedBy: string;
     reason: string;
   }): { success: boolean; transaction: StockTransaction; updatedStock: StockItem } {
-    const stock = this.stockInventory.find(s => 
-      s.sku === params.sku && (!params.warehouseId || s.warehouseId === params.warehouseId)
-    );
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0) throw new Error('Enter a positive finite quantity.');
+    const candidates = this.stockInventory.filter(stock => stock.sku === params.sku &&
+      (!params.stockId || stock.id === params.stockId) && (!params.warehouseId || stock.warehouseId === params.warehouseId));
+    if (candidates.length > 1) throw new Error('Select a specific lot and bin before issuing stock.');
+    const stock = candidates[0];
 
     if (!stock) {
       throw new Error(`Stock item with SKU '${params.sku}' not found in specified warehouse.`);
@@ -2276,6 +2347,7 @@ class SystemStore {
       sku: stock.sku,
       itemName: stock.itemName,
       fromWarehouse: stock.warehouseName,
+      warehouseId: stock.warehouseId,
       targetLine: params.targetLine,
       quantity: params.quantity,
       unit: stock.unit,
@@ -2301,12 +2373,8 @@ class SystemStore {
   // 1. Fabric Relaxation Tracking (24h Countdown)
   public getAllFabricRelaxations(): FabricRelaxationRecord[] {
     const now = new Date().toISOString();
-    this.relaxations.forEach(r => {
-      if (r.status === 'RELAXING' && now >= r.targetReadyTime) {
-        r.status = 'READY_FOR_CUT';
-      }
-    });
-    return this.relaxations;
+    return this.relaxations.map(record => record.status === 'RELAXING' && now >= record.targetReadyTime
+      ? { ...record, status: 'READY_FOR_CUT' } : record);
   }
 
   public startFabricRelaxation(data: Omit<FabricRelaxationRecord, 'id' | 'status' | 'targetReadyTime'>): FabricRelaxationRecord {
@@ -2316,7 +2384,7 @@ class SystemStore {
 
     const record: FabricRelaxationRecord = {
       ...data,
-      id: `rlx-${Date.now()}`,
+      id: `rlx-${randomUUID()}`,
       startTime,
       durationHours,
       targetReadyTime,
@@ -2345,7 +2413,7 @@ class SystemStore {
   public createCutOrder(data: Omit<CutOrder, 'id' | 'bundles' | 'createdAt' | 'updatedAt'>): CutOrder {
     const newCutOrder: CutOrder = {
       ...data,
-      id: `cut-${Date.now()}`,
+      id: `cut-${randomUUID()}`,
       bundles: [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -2360,17 +2428,19 @@ class SystemStore {
       throw new Error(`Cut order ${cutOrderId} not found.`);
     }
 
+    if (cutOrder.bundles.length) return cutOrder.bundles;
+
     const generated: CutBundle[] = [];
     let serialCounter = 1;
 
     cutOrder.colorSizeBreakdown.forEach((cs) => {
-      const pcs = cs.actualCutPcs || cs.plannedPcs;
+      const pcs = cs.actualCutPcs;
       const numBundles = Math.ceil(pcs / bundleSize);
 
       for (let i = 1; i <= numBundles; i++) {
         const qty = i === numBundles && pcs % bundleSize !== 0 ? pcs % bundleSize : bundleSize;
         const bnd: CutBundle = {
-          id: `bnd-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+          id: `bnd-${randomUUID()}`,
           bundleNumber: `BND-${cutOrder.cutNumber}-${cs.color.slice(0, 3).toUpperCase()}-${cs.size}-${String(i).padStart(2, '0')}`,
           cutNumber: cutOrder.cutNumber,
           poNumber: cutOrder.poNumber,
@@ -2380,9 +2450,7 @@ class SystemStore {
           quantity: qty,
           serialStart: serialCounter,
           serialEnd: serialCounter + qty - 1,
-          barcode: `BC-${cutOrder.cutNumber}-${cs.size}-${String(i).padStart(2, '0')}`,
-          assignedLineId: 'line-sew-01',
-          assignedLineName: 'Sewing Line 01 (Polo Shirt)',
+          barcode: `BC-${cutOrder.cutNumber}-${String(serialCounter).padStart(5, '0')}`,
           status: 'GENERATED'
         };
         serialCounter += qty;
@@ -2411,42 +2479,42 @@ class SystemStore {
   public recordSewingHourlyOutput(data: Omit<SewingHourlyOutput, 'id' | 'timestamp'>): SewingHourlyOutput {
     const newLog: SewingHourlyOutput = {
       ...data,
-      id: `shl-${Date.now()}`,
+      id: `shl-${randomUUID()}`,
       timestamp: new Date().toISOString()
     };
     this.sewingHourlyLogs.unshift(newLog);
     return newLog;
   }
 
-  public getSewingLinesSummary(): SewingLineSummary[] {
-    const lines = [
-      { id: 'line-sew-01', name: 'Sewing Line 01 (Polo Shirt)', style: 'TSH-2026-001', po: 'PO-2026-001', target: 120, op: 38, hl: 10, smv: 14.5 },
-      { id: 'line-sew-02', name: 'Sewing Line 02 (T-Shirt & Henley)', style: 'TSH-2026-001', po: 'PO-2026-001', target: 140, op: 32, hl: 8, smv: 11.2 },
-      { id: 'line-sew-03', name: 'Sewing Line 03 (Fleece Hoodie)', style: 'HOD-2026-002', po: 'PO-2026-002', target: 80, op: 42, hl: 12, smv: 24.0 },
-      { id: 'line-sew-04', name: 'Sewing Line 04 (Jogger Pants)', style: 'JOG-2026-003', po: 'PO-2026-003', target: 100, op: 40, hl: 10, smv: 18.5 }
-    ];
-
+  public getSewingLinesSummary(lines: ProductionLineRecord[], visibleLogs: SewingHourlyOutput[]): SewingLineSummary[] {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date());
+    const logsByLine = new Map<string, SewingHourlyOutput[]>();
+    for (const log of visibleLogs) {
+      if (log.date !== today) continue;
+      const records = logsByLine.get(log.lineId) ?? [];
+      records.push(log);
+      logsByLine.set(log.lineId, records);
+    }
     return lines.map(line => {
-      const logs = this.sewingHourlyLogs.filter(l => l.lineId === line.id);
-      const totalTarget = logs.reduce((acc, l) => acc + l.targetQty, 0) || (line.target * 8);
-      const totalActual = logs.reduce((acc, l) => acc + l.actualQty, 0);
-      const totalRejected = logs.reduce((acc, l) => acc + l.rejectedQty, 0);
-      const efficiency = totalTarget > 0 ? Number(((totalActual / totalTarget) * 100).toFixed(1)) : 88.0;
-
+      const logs = logsByLine.get(line.id) ?? [];
+      const latest = logs[0];
+      const totalTarget = logs.reduce((sum, log) => sum + log.targetQty, 0);
+      const totalActual = logs.reduce((sum, log) => sum + log.actualQty, 0);
+      const rejected = logs.reduce((sum, log) => sum + log.rejectedQty, 0);
       return {
         lineId: line.id,
-        lineNumber: line.name,
-        currentStyle: line.style,
-        currentPo: line.po,
-        targetPerHour: line.target,
+        lineNumber: line.lineNumber,
+        currentStyle: latest?.styleNumber ?? '',
+        currentPo: latest?.poNumber ?? '',
+        targetPerHour: latest?.targetQty ?? 0,
         todayTargetTotal: totalTarget,
         todayActualTotal: totalActual,
-        todayRejectedTotal: totalRejected,
-        overallEfficiencyPercent: efficiency,
-        operatorCount: line.op,
-        helperCount: line.hl,
-        smv: line.smv,
-        status: 'RUNNING',
+        todayRejectedTotal: rejected,
+        overallEfficiencyPercent: totalTarget ? Number((100 * totalActual / totalTarget).toFixed(1)) : 0,
+        operatorCount: latest?.operatorCount ?? line.operatorCapacity,
+        helperCount: latest?.helperCount ?? line.helperCapacity,
+        smv: latest?.smv ?? 0,
+        status: latest ? 'RUNNING' : 'CHANGE_OVER',
         hourlyLogs: logs
       };
     });
@@ -2476,7 +2544,7 @@ class SystemStore {
   public createCartonRecord(data: Omit<CartonPackingRecord, 'id' | 'packedAt'>): CartonPackingRecord {
     const newCarton: CartonPackingRecord = {
       ...data,
-      id: `ctn-${Date.now()}`,
+      id: `ctn-${randomUUID()}`,
       packedAt: new Date().toISOString()
     };
     this.cartons.unshift(newCarton);
@@ -2488,11 +2556,26 @@ class SystemStore {
   // ==========================================
 
   // 1. Fabric 4-Point System
+  public getFabricInspectionFactory(record: Pick<Fabric4PointInspection, 'factoryId' | 'fabricLot' | 'rollNumber'>): string | undefined {
+    if (record.factoryId) return record.factoryId;
+
+    const warehouses = new Set(this.stockInventory.filter(stock => stock.lotNumber === record.fabricLot).map(stock => stock.warehouseId));
+    for (const receipt of this.grns) {
+      if (receipt.items.some(item => item.lotNumber === record.fabricLot)) warehouses.add(receipt.warehouseId);
+    }
+    const relaxations = this.relaxations.filter(roll => roll.rollNumber === record.rollNumber && roll.fabricLot === record.fabricLot);
+    const matches = this.getFactories().filter(factory => relaxations.some(roll => roll.factoryId === factory.id) ||
+      factory.warehouses.some(warehouse => warehouses.has(warehouse.id) || relaxations.some(roll =>
+        !roll.factoryId && warehouse.binLocations.some(bin => bin.binCode === roll.warehouseBin))));
+    return matches.length === 1 ? matches[0].id : undefined;
+  }
+
   public getAllFabricInspections(): Fabric4PointInspection[] {
     return this.fabricInspections;
   }
 
   public createFabricInspection(data: {
+    factoryId: string;
     rollNumber: string;
     fabricLot: string;
     fabricType: string;
@@ -2523,7 +2606,7 @@ class SystemStore {
     }
 
     const newInsp: Fabric4PointInspection = {
-      id: `f4p-${Date.now()}`,
+      id: `f4p-${randomUUID()}`,
       ...data,
       totalDefectPoints,
       pointsPer100SqYards,
@@ -2560,7 +2643,7 @@ class SystemStore {
       : 0;
 
     const newDefect: SewingDefectRecord = {
-      id: `def-${Date.now()}`,
+      id: `def-${randomUUID()}`,
       ...data,
       dhuPercent,
       timestamp: new Date().toISOString(),
@@ -2572,7 +2655,7 @@ class SystemStore {
     // If Major or Critical, auto-generate Rework Order
     if (data.severity === 'CRITICAL' || data.severity === 'MAJOR') {
       const rework: ReworkOrder = {
-        id: `rwk-${Date.now()}`,
+        id: `rwk-${randomUUID()}`,
         reworkNumber: `RWK-${Date.now().toString().slice(-4)}`,
         defectId: newDefect.id,
         defectName: newDefect.defectName,
@@ -2627,7 +2710,7 @@ class SystemStore {
   public createCapaRecord(data: Omit<CapaRecord, 'id' | 'capaNumber' | 'status' | 'createdAt'>): CapaRecord {
     const newCapa: CapaRecord = {
       ...data,
-      id: `capa-${Date.now()}`,
+      id: `capa-${randomUUID()}`,
       capaNumber: `CAPA-2026-${Date.now().toString().slice(-4)}`,
       status: 'UNDER_REVIEW',
       createdAt: new Date().toISOString()
@@ -2659,6 +2742,8 @@ class SystemStore {
     buyerName: string;
     styleNumber: string;
     totalLotSize: number;
+    lotReference?: string;
+    samplingPlan?: { reference: string; code: string; sampleSize: number; majorAc: number; minorAc: number };
     generalInspectionLevel: 'LEVEL_I' | 'LEVEL_II' | 'LEVEL_III';
     criticalDefectsFound: number;
     majorDefectsFound: number;
@@ -2710,6 +2795,12 @@ class SystemStore {
       minorRe = 22;
     }
 
+    if (params.samplingPlan) {
+      ({ code, sampleSize, majorAc, minorAc } = params.samplingPlan);
+      majorRe = majorAc + 1;
+      minorRe = minorAc + 1;
+    }
+
     const criticalAc = 0;
     const criticalRe = 1;
 
@@ -2718,10 +2809,13 @@ class SystemStore {
       params.majorDefectsFound <= majorAc &&
       params.minorDefectsFound <= minorAc;
 
+    const inspectionId = randomUUID();
     const newAql: AqlSamplingInspection = {
-      id: `aql-${Date.now()}`,
-      certificateNumber: `AQL-CERT-2026-${Date.now().toString().slice(-4)}`,
+      id: `aql-${inspectionId}`,
+      certificateNumber: `AQL-CERT-${inspectionId}`,
       poNumber: params.poNumber,
+      lotReference: params.lotReference,
+      samplingPlanReference: params.samplingPlan?.reference,
       buyerPo: params.buyerPo,
       buyerName: params.buyerName,
       styleNumber: params.styleNumber,
@@ -2753,14 +2847,14 @@ class SystemStore {
   // ==========================================
   // 6. Phase 6: Shipment & Export Logistics Operations
   // ==========================================
-  public verifyAqlPassForPo(poNumber: string): { verified: boolean; aqlRecord?: AqlSamplingInspection; error?: string } {
+  public verifyAqlPassForPo(poNumber: string, lotReference?: string): { verified: boolean; aqlRecord?: AqlSamplingInspection; error?: string } {
     const aql = this.aqlInspections.find(a => 
-      (a.poNumber === poNumber || a.buyerPo === poNumber) && a.overallResult === 'ACCEPTED_PASS'
+      (a.poNumber === poNumber || a.buyerPo === poNumber) && a.lotReference === lotReference
     );
-    if (!aql) {
+    if (!aql || aql.overallResult !== 'ACCEPTED_PASS') {
       return {
         verified: false,
-        error: `Quality Gate Violation: Buyer PO '${poNumber}' has no certified ACCEPTED_PASS AQL 2.5 final inspection. Export shipment generation is strictly blocked.`
+        error: `Quality Gate Violation: Buyer PO '${poNumber}' does not have a passing latest final inspection. Export shipment generation is strictly blocked.`
       };
     }
     return { verified: true, aqlRecord: aql };
@@ -2789,6 +2883,7 @@ class SystemStore {
   public createShipment(data: {
     poId: string;
     poNumber: string;
+    lotReference?: string;
     buyerId: string;
     buyerName: string;
     styleNumber: string;
@@ -2798,20 +2893,36 @@ class SystemStore {
     etd: string;
     eta: string;
   }): { shipment?: Shipment; error?: string } {
-    const gateCheck = this.verifyAqlPassForPo(data.poNumber);
+    const gateCheck = this.verifyAqlPassForPo(data.poNumber, data.lotReference);
     if (!gateCheck.verified || !gateCheck.aqlRecord) {
       return { error: gateCheck.error };
     }
 
+    const po = this.purchaseOrders.find(order => order.id === data.poId && order.poNumber === data.poNumber);
+    if (!po || po.buyerId !== data.buyerId || po.styleNumber !== data.styleNumber || po.status === 'CANCELLED') {
+      return { error: 'The shipment must reference a matching open buyer order.' };
+    }
+    if (gateCheck.aqlRecord.lotReference && data.shippedQuantity !== gateCheck.aqlRecord.totalLotSize) {
+      return { error: 'Shipment quantity must match the inspected lot quantity. Inspect separate lots for split shipments.' };
+    }
+    if (data.lotReference && this.shipments.some(record => record.poId === po.id &&
+        record.lotReference === data.lotReference && record.status !== 'CANCELLED')) {
+      return { error: 'This lot already has a shipment.' };
+    }
+    if (data.shippedQuantity > po.orderQuantity || data.shippedQuantity > gateCheck.aqlRecord.totalLotSize) {
+      return { error: 'Shipment quantity exceeds the order or the inspected lot.' };
+    }
+    const shipmentId = randomUUID();
     const newShipment: Shipment = {
-      id: `shp-${Date.now()}`,
-      shipmentTrackingNumber: `SHP-2026-${Date.now().toString().slice(-4)}`,
+      id: `shp-${shipmentId}`,
+      shipmentTrackingNumber: `SHP-${shipmentId}`,
       poId: data.poId,
       poNumber: data.poNumber,
+      lotReference: data.lotReference,
       buyerId: data.buyerId,
-      buyerName: data.buyerName,
-      styleNumber: data.styleNumber,
-      orderQuantity: data.orderQuantity,
+      buyerName: po.buyerName,
+      styleNumber: po.styleNumber,
+      orderQuantity: po.orderQuantity,
       shippedQuantity: data.shippedQuantity,
       aqlCertificateNumber: gateCheck.aqlRecord.certificateNumber,
       aqlOverallResult: gateCheck.aqlRecord.overallResult,
@@ -2825,17 +2936,13 @@ class SystemStore {
 
     this.shipments.unshift(newShipment);
 
-    const po = this.purchaseOrders.find(p => p.id === data.poId || p.poNumber === data.poNumber);
-    if (po) {
-      po.status = 'SHIPPED';
-    }
-
     return { shipment: newShipment };
   }
 
   public createCommercialInvoice(data: {
     poId: string;
     poNumber: string;
+    shipmentId?: string;
     buyerId: string;
     buyerName: string;
     styleNumber: string;
@@ -2850,9 +2957,20 @@ class SystemStore {
     paymentTerms: string;
     commercialOfficerSignoff: string;
   }): { invoice?: CommercialInvoice; error?: string } {
-    const gateCheck = this.verifyAqlPassForPo(data.poNumber);
+    const shipment = data.shipmentId ? this.shipments.find(record => record.id === data.shipmentId &&
+      record.poId === data.poId && record.poNumber === data.poNumber && ['PLANNED', 'DOCS_PREPARED'].includes(record.status))
+      : this.shipments.find(record => record.poId === data.poId && record.poNumber === data.poNumber &&
+        !record.lotReference && ['PLANNED', 'DOCS_PREPARED'].includes(record.status));
+    if ((data.shipmentId || process.env.NODE_ENV === 'production') && !shipment) {
+      return { error: 'Select an open shipment for this order.' };
+    }
+    const gateCheck = this.verifyAqlPassForPo(data.poNumber, shipment?.lotReference);
     if (!gateCheck.verified) {
       return { error: gateCheck.error };
+    }
+
+    if (shipment && data.invoicedQuantity !== shipment.shippedQuantity) {
+      return { error: 'Invoice quantity must match the shipment quantity.' };
     }
 
     const newInvoice: CommercialInvoice = {
@@ -2879,7 +2997,6 @@ class SystemStore {
 
     this.commercialInvoices.unshift(newInvoice);
 
-    const shipment = this.shipments.find(s => s.poNumber === data.poNumber || s.poId === data.poId);
     if (shipment) {
       shipment.commercialInvoice = newInvoice;
       if (shipment.status === 'PLANNED') {
@@ -2894,6 +3011,7 @@ class SystemStore {
   public createPackingList(data: {
     poId: string;
     poNumber: string;
+    shipmentId?: string;
     invoiceNumber: string;
     containerType: ContainerType;
     containerNumber: string;
@@ -2909,21 +3027,36 @@ class SystemStore {
       dimensionsCm: string;
     }>;
   }): { packingList?: PackingList; error?: string } {
-    const gateCheck = this.verifyAqlPassForPo(data.poNumber);
+    const shipment = data.shipmentId ? this.shipments.find(record => record.id === data.shipmentId &&
+      record.poId === data.poId && record.poNumber === data.poNumber && ['PLANNED', 'DOCS_PREPARED'].includes(record.status))
+      : this.shipments.find(record => record.poId === data.poId && record.poNumber === data.poNumber &&
+        !record.lotReference && ['PLANNED', 'DOCS_PREPARED'].includes(record.status));
+    if ((data.shipmentId || process.env.NODE_ENV === 'production') && !shipment) {
+      return { error: 'Select an open shipment for this order.' };
+    }
+    const gateCheck = this.verifyAqlPassForPo(data.poNumber, shipment?.lotReference);
     if (!gateCheck.verified) {
       return { error: gateCheck.error };
     }
 
+    const pieces = data.cartonBreakdown.reduce((sum, row) => sum + row.totalPcs, 0);
+    if (shipment && (pieces !== shipment.shippedQuantity || shipment.commercialInvoice?.invoiceNumber !== data.invoiceNumber)) {
+      return { error: 'Packing list pieces and invoice must match this shipment.' };
+    }
+
+    if (data.cartonBreakdown.some(row => row.netWeightKg > row.grossWeightKg ||
+        row.dimensionsCm.toLowerCase().split('x').some(dimension => Number(dimension) <= 0) ||
+        (shipment?.lotReference && row.pcsPerCarton * row.totalCartons !== row.totalPcs))) {
+      return { error: 'Check carton dimensions, weights and quantities against the packing breakdown.' };
+    }
     let totalCartons = 0;
     let totalGrossWeight = 0;
     let totalNetWeight = 0;
     let totalCbm = 0;
 
     const formattedBreakdown: PackingListCartonItem[] = data.cartonBreakdown.map(item => {
-      const parts = item.dimensionsCm.split('x').map(n => parseFloat(n.trim()) || 0);
-      const l = parts[0] || 60;
-      const w = parts[1] || 40;
-      const h = parts[2] || 30;
+      const parts = item.dimensionsCm.toLowerCase().split('x').map(Number);
+      const [l, w, h] = parts;
       const cbmPerCarton = (l * w * h) / 1000000;
       const cbmTotal = +(cbmPerCarton * item.totalCartons).toFixed(3);
 
@@ -2957,7 +3090,6 @@ class SystemStore {
 
     this.packingLists.unshift(newPackingList);
 
-    const shipment = this.shipments.find(s => s.poNumber === data.poNumber || s.poId === data.poId);
     if (shipment) {
       shipment.packingList = newPackingList;
       shipment.updatedAt = new Date().toISOString();
@@ -2978,9 +3110,21 @@ class SystemStore {
     dispatchTime: string;
     securityOfficer: string;
   }): { gatePass?: SecurityGatePass; error?: string } {
-    const gateCheck = this.verifyAqlPassForPo(data.poNumber);
+    const shipment = this.shipments.find(record => record.id === data.shipmentId && record.poNumber === data.poNumber);
+    if (!shipment) return { error: 'Shipment and buyer order do not match.' };
+    const gateCheck = this.verifyAqlPassForPo(data.poNumber, shipment.lotReference);
     if (!gateCheck.verified) {
       return { error: gateCheck.error };
+    }
+
+    if (!['PLANNED', 'DOCS_PREPARED'].includes(shipment.status) ||
+        shipment.aqlCertificateNumber !== gateCheck.aqlRecord?.certificateNumber) {
+      return { error: 'The shipment must still be open and match its current final inspection.' };
+    }
+    if (shipment.commercialInvoice?.invoiceNumber !== data.invoiceNumber ||
+        shipment.packingList?.invoiceNumber !== data.invoiceNumber ||
+        shipment.packingList.sealNumber !== data.containerSealNumber) {
+      return { error: 'A matching commercial invoice, packing list and container seal are required.' };
     }
 
     const newGatePass: SecurityGatePass = {
@@ -3002,42 +3146,76 @@ class SystemStore {
 
     this.gatePasses.unshift(newGatePass);
 
-    const shipment = this.shipments.find(s => s.id === data.shipmentId || s.poNumber === data.poNumber);
-    if (shipment) {
-      shipment.gatePass = newGatePass;
-      shipment.updatedAt = new Date().toISOString();
-    }
+    shipment.gatePass = newGatePass;
+    shipment.updatedAt = new Date().toISOString();
 
     return { gatePass: newGatePass };
   }
 
-  public updateGatePassStatus(id: string, status: 'DISPATCHED_GATE_OUT' | 'DELIVERED'): SecurityGatePass | null {
-    const gp = this.gatePasses.find(g => g.id === id);
-    if (!gp) return null;
-    gp.status = status;
-    if (status === 'DISPATCHED_GATE_OUT') {
-      gp.exitTimestamp = new Date().toISOString();
-      const shipment = this.shipments.find(s => s.id === gp.shipmentId || s.poNumber === gp.poNumber);
-      if (shipment) {
-        shipment.status = 'GATE_OUT';
-        shipment.updatedAt = new Date().toISOString();
-      }
-    } else if (status === 'DELIVERED') {
-      const shipment = this.shipments.find(s => s.id === gp.shipmentId || s.poNumber === gp.poNumber);
-      if (shipment) {
-        shipment.status = 'PORT_DELIVERED';
-        shipment.updatedAt = new Date().toISOString();
-      }
+  public updateGatePassStatus(id: string, status: 'DISPATCHED_GATE_OUT' | 'DELIVERED'):
+    { gatePass?: SecurityGatePass; error?: string } {
+    const gatePass = this.gatePasses.find(record => record.id === id);
+    if (!gatePass) return {};
+    const shipment = this.shipments.find(record => record.id === gatePass.shipmentId && record.poNumber === gatePass.poNumber);
+    if (!shipment || shipment.gatePass?.id !== gatePass.id) {
+      return { error: 'The gate pass is not the current pass for this shipment.' };
     }
-    return gp;
+    if (status === gatePass.status) return { gatePass };
+
+    if (status === 'DISPATCHED_GATE_OUT') {
+      const release = this.verifyAqlPassForPo(shipment.poNumber, shipment.lotReference);
+      if (gatePass.status !== 'PENDING_EXIT' || !['PLANNED', 'DOCS_PREPARED'].includes(shipment.status) ||
+          !release.verified || release.aqlRecord?.certificateNumber !== shipment.aqlCertificateNumber) {
+        return { error: 'Dispatch requires an open shipment and its current passing final inspection.' };
+      }
+      if (shipment.commercialInvoice?.invoiceNumber !== gatePass.invoiceNumber ||
+          shipment.packingList?.invoiceNumber !== gatePass.invoiceNumber ||
+          shipment.packingList.sealNumber !== gatePass.containerSealNumber) {
+        return { error: 'Dispatch documents have changed. Update the gate pass before dispatch.' };
+      }
+      const po = this.purchaseOrders.find(order => order.id === shipment.poId && order.poNumber === shipment.poNumber);
+      const alreadyDispatched = this.shipments.filter(record => record.poId === shipment.poId &&
+        ['GATE_OUT', 'IN_TRANSIT', 'PORT_DELIVERED', 'CUSTOMS_CLEARED', 'COMPLETED'].includes(record.status))
+        .reduce((sum, record) => sum + record.shippedQuantity, 0);
+      if (!po || po.status === 'CANCELLED' || alreadyDispatched + shipment.shippedQuantity > po.orderQuantity) {
+        return { error: 'Dispatch would exceed the remaining quantity on the open buyer order.' };
+      }
+      gatePass.exitTimestamp = new Date().toISOString();
+      shipment.status = 'GATE_OUT';
+      if (alreadyDispatched + shipment.shippedQuantity === po.orderQuantity) {
+        po.status = 'SHIPPED';
+        po.updatedAt = gatePass.exitTimestamp;
+      }
+    } else {
+      if (gatePass.status !== 'DISPATCHED_GATE_OUT' || !['GATE_OUT', 'IN_TRANSIT'].includes(shipment.status)) {
+        return { error: 'Record factory gate-out before delivery.' };
+      }
+      shipment.status = 'PORT_DELIVERED';
+    }
+
+    gatePass.status = status;
+    shipment.updatedAt = new Date().toISOString();
+    return { gatePass };
   }
 
-  public updateShipmentStatus(id: string, status: ShipmentStatus): Shipment | null {
-    const shipment = this.shipments.find(s => s.id === id);
-    if (!shipment) return null;
+  public updateShipmentStatus(id: string, status: ShipmentStatus): { shipment?: Shipment; error?: string } {
+    const shipment = this.shipments.find(record => record.id === id);
+    if (!shipment) return {};
+    if (shipment.status === status) return { shipment };
+
+    const transitions: Partial<Record<ShipmentStatus, ShipmentStatus[]>> = {
+      PLANNED: ['DOCS_PREPARED', 'CANCELLED'],
+      DOCS_PREPARED: ['CANCELLED'],
+      GATE_OUT: ['IN_TRANSIT'],
+      PORT_DELIVERED: ['CUSTOMS_CLEARED'],
+      CUSTOMS_CLEARED: ['COMPLETED']
+    };
+    if (!transitions[shipment.status]?.includes(status)) {
+      return { error: 'This shipment status transition is unavailable. Use its gate pass to record dispatch or delivery.' };
+    }
     shipment.status = status;
     shipment.updatedAt = new Date().toISOString();
-    return shipment;
+    return { shipment };
   }
 
   // ==========================================
@@ -3107,26 +3285,42 @@ class SystemStore {
     return this.payrollRecords;
   }
 
-  public calculateMonthlyPayroll(monthYear: string): PayrollRecord[] {
+  public calculateMonthlyPayroll(monthYear: string, employeeIds?: ReadonlySet<string>): PayrollRecord[] {
+    const period = payrollPeriod(monthYear);
+    if (!period) throw new Error('Invalid payroll period');
+
+    const existing = this.payrollRecords.filter(record => payrollPeriod(record.monthYear) === period);
+    const existingByEmployee = new Map(existing.map(record => [record.employeeId, record]));
     const results: PayrollRecord[] = [];
 
     for (const emp of this.employees) {
-      if (emp.status !== 'ACTIVE') continue;
+      if (employeeIds && !employeeIds.has(emp.id)) continue;
+      const previous = existingByEmployee.get(emp.id);
+      if (previous?.paymentStatus === 'PAID') {
+        results.push(previous);
+        continue;
+      }
+      if (emp.status !== 'ACTIVE' || emp.joinDate.slice(0, 7) > period) continue;
 
-      // Sum overtime hours for employee in this month
-      const empAttendance = this.attendanceRecords.filter(a => a.employeeId === emp.id);
+      const attendanceByDate = new Map<string, AttendanceRecord>();
+      for (const record of this.attendanceRecords) {
+        if (record.employeeId === emp.id && record.date.slice(0, 7) === period && !attendanceByDate.has(record.date)) {
+          attendanceByDate.set(record.date, record);
+        }
+      }
+      const empAttendance = [...attendanceByDate.values()];
       const totalOtHours = empAttendance.reduce((sum, a) => sum + (a.overtimeHours || 0), 0);
 
       // Overtime rate: (Basic Salary / 208 hours) * 2
       const hourlyBasic = emp.baseSalaryBdt / 208;
       const otHourlyRate = +(hourlyBasic * 2).toFixed(2);
       const otPay = +(totalOtHours * otHourlyRate).toFixed(2);
-      const attendanceBonus = empAttendance.some(a => a.status === 'ABSENT') ? 0 : 1000;
+      const attendanceBonus = empAttendance.length > 0 && !empAttendance.some(a => a.status === 'ABSENT') ? 1000 : 0;
       const deductions = 0;
       const netPayable = +(emp.baseSalaryBdt + otPay + attendanceBonus - deductions).toFixed(2);
 
       const payrollRec: PayrollRecord = {
-        id: `pay-${Date.now()}-${emp.id}`,
+        id: previous?.id ?? `pay-${randomUUID()}`,
         monthYear,
         employeeId: emp.id,
         employeeCode: emp.employeeCode,
@@ -3139,14 +3333,17 @@ class SystemStore {
         attendanceBonusBdt: attendanceBonus,
         deductionsBdt: deductions,
         netPayableBdt: netPayable,
-        paymentStatus: 'PAID',
-        disbursedAt: new Date().toISOString()
+        paymentStatus: 'PENDING_APPROVAL'
       };
 
       results.push(payrollRec);
     }
 
-    this.payrollRecords = [...results, ...this.payrollRecords];
+    const recalculated = new Set(results.map(record => record.employeeId));
+    this.payrollRecords = [
+      ...results,
+      ...this.payrollRecords.filter(record => payrollPeriod(record.monthYear) !== period || !recalculated.has(record.employeeId))
+    ];
     return results;
   }
 
@@ -3356,225 +3553,205 @@ class SystemStore {
   // ==========================================
 
   public getOrderTraceability360(poNumber: string): OrderTraceability360 {
-    const po = this.purchaseOrders.find(p => p.poNumber === poNumber);
-    if (!po) {
-      throw new Error(`Purchase order ${poNumber} not found in manufacturing records.`);
-    }
+    const po = this.purchaseOrders.find(order => order.poNumber === poNumber);
+    if (!po) throw new Error(`Purchase order ${poNumber} not found in manufacturing records.`);
 
-    const buyer = this.buyers.find(b => b.id === po.buyerId);
-    const style = this.styles.find(s => s.id === po.styleId);
-    const fabricQc = this.fabricInspections[0];
-    const cut = this.cutOrders.find(c => c.poNumber === poNumber);
-    const aql = this.aqlInspections.find(a => a.poNumber === poNumber);
-    const shipment = this.shipments.find(s => s.poNumber === poNumber);
-    const rework = this.reworkOrders.find(r => r.poNumber === poNumber);
-
-    const milestones: OrderMilestone[] = [
-      {
-        stageNumber: 1,
-        stageCode: 'BUYER_PO_CONTRACT',
-        stageName: 'Buyer Order & Commercial Contract',
-        department: 'Merchandising & Sales',
-        status: 'COMPLETED',
-        completedAt: po.createdAt || '2026-05-01T10:00:00Z',
-        actor: 'Tahmid Merchandiser',
-        summary: `PO Confirmed: ${po.orderQuantity.toLocaleString()} pcs of ${style?.styleNumber || 'Polo Shirt'} at $${po.unitPriceUsd.toFixed(2)} FOB.`,
-        metrics: { orderQty: po.orderQuantity, unitPriceUsd: po.unitPriceUsd, totalRevenue: po.orderQuantity * po.unitPriceUsd },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 2,
-        stageCode: 'TECHPACK_AND_COSTING',
-        stageName: 'Style Tech Pack & Pre-Costing BOM',
-        department: 'Product Development',
-        status: 'COMPLETED',
-        completedAt: '2026-05-05T14:30:00Z',
-        actor: 'Design Studio Head',
-        summary: `Approved Tech Pack v1.2 with 5 approved BOM items. Pre-costing target net margin: 22.4%.`,
-        metrics: { bomItemCount: 5, targetCostUsd: 6.60, targetMarginPct: 22.4 },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 3,
-        stageCode: 'RAW_MATERIAL_PROCUREMENT',
-        stageName: 'Material Requisition, SCM & GRN Receiving',
-        department: 'Supply Chain & Warehouse',
-        status: 'COMPLETED',
-        completedAt: '2026-05-18T16:00:00Z',
-        actor: 'Kazi Farhan (Warehouse Lead)',
-        summary: `Received 3,925 kg 100% Cotton Pique fabric from Paramount Textile under GRN-2026-001. Polybags & buttons secured.`,
-        metrics: { grnNumber: 'GRN-2026-001', fabricReceivedKg: 3925, warehouse: 'Central Bonded Store' },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 4,
-        stageCode: 'FABRIC_4POINT_INSPECTION',
-        stageName: 'Fabric ASTM 4-Point Quality Inspection',
-        department: 'Quality Assurance (QA)',
-        status: fabricQc ? 'COMPLETED' : 'COMPLETED',
-        completedAt: fabricQc?.inspectedAt || '2026-05-20T11:00:00Z',
-        actor: fabricQc?.inspectorName || 'Nasreen Akter (Fabric QC)',
-        summary: fabricQc 
-          ? `Roll inspected: ${fabricQc.totalDefectPoints} penalty points (2.0 pts/100 sq yds). Certified FIRST_QUALITY_PASS.` 
-          : 'Roll inspected with penalty points below 28.0 pts/100 sq yds threshold. Certified FIRST_QUALITY_PASS.',
-        metrics: { pointsPer100SqYd: fabricQc?.pointsPer100SqYards || 2.0, result: 'FIRST_QUALITY_PASS' },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 5,
-        stageCode: 'CUTTING_AND_QR_BUNDLING',
-        stageName: 'Fabric Relaxation, Spreading & QR Bundles',
-        department: 'Cutting Section',
-        status: 'COMPLETED',
-        completedAt: cut?.createdAt || '2026-05-26T17:00:00Z',
-        actor: 'Master Cutter Jalal',
-        summary: `24-hour tension relaxation certified. Spread 100 plies across Table 01. 5,000 garment panels sliced and QR-barcoded.`,
-        metrics: { cutQuantity: 5000, bundleCount: 84, relaxationHours: 24 },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 6,
-        stageCode: 'SEWING_LINE_PRODUCTION',
-        stageName: 'High-Speed Sewing Production (Line 01)',
-        department: 'Sewing Department',
-        status: 'COMPLETED',
-        completedAt: '2026-06-15T18:00:00Z',
-        actor: 'Line 01 Supervisor Enamul',
-        summary: `Sewing Line 01 completed 5,000 pcs assembly with average line efficiency of 91.4% against target.`,
-        metrics: { line: 'Sewing Line 01', actualSewn: 5000, efficiencyPercent: 91.4 },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 7,
-        stageCode: 'INLINE_QA_AND_REWORK',
-        stageName: 'Inline Defect Monitoring & Rework Station',
-        department: 'Quality Assurance (QA)',
-        status: 'COMPLETED',
-        completedAt: rework?.createdAt || '2026-06-16T12:00:00Z',
-        actor: 'Sultana Razia (QC Inspector)',
-        summary: `4 skipped stitch defects detected during inline audit (1.6% DHU). Repaired at Station 08 and verified RE_INSPECTED_PASS.`,
-        metrics: { dhuPercent: 1.6, defectsLogged: 4, reworkStatus: 'RE_INSPECTED_PASS' },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 8,
-        stageCode: 'FINISHING_AND_CARTON_PACKING',
-        stageName: 'Thread Trimming, Steam Press & Assortment Packing',
-        department: 'Finishing & Packing',
-        status: 'COMPLETED',
-        completedAt: '2026-06-22T15:30:00Z',
-        actor: 'Finishing In-Charge Kabir',
-        summary: `100% 9-point metal detector cleared. 5,000 pcs packed into 84 export cartons (assortment ratio S:10, M:20, L:20, XL:10). Total CBM: 15.12 CBM.`,
-        metrics: { cartonsPacked: 84, metalDetection: 'CLEARED_PASS', totalCbm: 15.12 },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 9,
-        stageCode: 'AQL_PRE_SHIPMENT_AUDIT',
-        stageName: 'ISO 2859-1 Level II AQL 2.5 Audit Gate',
-        department: 'Quality Assurance (QA)',
-        status: 'COMPLETED',
-        completedAt: aql?.inspectionDate || '2026-06-24T16:00:00Z',
-        actor: aql?.qaManagerSignoff || 'Tariqul Islam (QA Manager)',
-        summary: `Statistical sampling audit of 315 garments (Normal Level II). Found 0 Critical, 3 Major (Ac 14), 2 Minor (Ac 21). Official ACCEPTED_PASS Certificate issued.`,
-        metrics: { sampleSize: aql?.sampleSize || 315, result: 'ACCEPTED_PASS', certificate: aql?.certificateNumber || 'AQL-CERT-2026-0001' },
-        passedQualityGate: true
-      },
-      {
-        stageNumber: 10,
-        stageCode: 'EXPORT_DISPATCH_AND_MARGIN',
-        stageName: 'Commercial Invoicing, Container Seal & Gate Pass',
-        department: 'Commercial & Logistics',
-        status: shipment ? 'COMPLETED' : 'IN_PROGRESS',
-        completedAt: shipment?.updatedAt || '2026-06-25T17:15:00Z',
-        actor: 'Security Officer Karim & Commercial Lead',
-        summary: shipment 
-          ? `Commercial Invoice EXP-INV-2026-0042 ($42,500.00). Container MSCU-991204-7 sealed with BD-SEAL-88912 and dispatched to Chittagong Port under Gate Pass #GP-2026-0042. Realized Net Profit: $9,500 (22.4% Net Margin).`
-          : 'Pending final container sealing and port dispatch authorization.',
-        metrics: { 
-          invoiceValueUsd: 42500, 
-          containerNo: 'MSCU-991204-7', 
-          sealNo: 'BD-SEAL-88912', 
-          shipmentStatus: shipment?.status || 'GATE_OUT',
-          netMarginPercent: 22.4 
-        },
-        passedQualityGate: true
+    const style = this.styles.find(record => record.id === po.styleId);
+    const techPack = style?.techPackVersions.find(pack => pack.version === style.activeTechPackVersion);
+    const costing = this.costingSheets.find(sheet => sheet.id === po.costingId && sheet.styleId === po.styleId);
+    const requisitions = this.purchaseRequisitions.filter(record => record.poNumber === poNumber);
+    const supplierOrders = this.supplierPurchaseOrders.filter(order => requisitions.some(pr => pr.prNumber === order.prNumber));
+    const receipts = this.grns.filter(grn => supplierOrders.some(order => order.spoNumber === grn.spoNumber));
+    const acceptedLots = new Set(receipts.filter(grn => grn.qcInspectionStatus === 'PASSED')
+      .flatMap(grn => grn.items.filter(item => item.acceptedQty > 0).map(item => item.lotNumber)));
+    const latestFabricByRoll = new Map<string, Fabric4PointInspection>();
+    for (const inspection of this.fabricInspections) {
+      if (!acceptedLots.has(inspection.fabricLot) || this.getFabricInspectionFactory(inspection) !== po.factoryId) continue;
+      const previous = latestFabricByRoll.get(inspection.rollNumber);
+      if (!previous || inspection.inspectedAt > previous.inspectedAt) {
+        latestFabricByRoll.set(inspection.rollNumber, inspection);
       }
-    ];
+    }
+    const fabricChecks = [...latestFabricByRoll.values()];
+    const rejectedRolls = fabricChecks.filter(check => check.penaltyGrade === 'REJECTED');
+    const cuts = this.cutOrders.filter(order => order.poId === po.id);
+    const sewing = this.sewingHourlyLogs.filter(log => log.poNumber === poNumber);
+    const sewingLineIds = new Set(this.getFactoryById(po.factoryId)?.buildings.flatMap(building =>
+      building.floors.flatMap(floor => floor.departments.filter(department => department.type === 'SEWING')
+        .flatMap(department => department.lines.map(line => line.id)))) ?? []);
+    const defects = this.sewingDefects.filter(defect => defect.poNumber === poNumber && sewingLineIds.has(defect.lineId));
+    const openDefects = defects.filter(defect => defect.status !== 'RESOLVED');
+    const cartons = this.cartons.filter(carton => carton.poNumber === poNumber);
+    const aql = this.aqlInspections.find(inspection => inspection.poNumber === poNumber);
+    const shipments = this.shipments.filter(shipment => shipment.poId === po.id);
+    const dispatched = shipments.filter(shipment => ['GATE_OUT', 'IN_TRANSIT', 'PORT_DELIVERED', 'CUSTOMS_CLEARED', 'COMPLETED'].includes(shipment.status));
 
+    const cutQuantity = cuts.reduce((sum, order) => sum + order.totalCutPcs, 0);
+    const sewnQuantity = sewing.reduce((sum, log) => sum + log.actualQty - log.rejectedQty, 0);
+    const packedQuantity = cartons.reduce((sum, carton) => sum + carton.totalPcsPerCarton, 0);
+    const dispatchedQuantity = dispatched.reduce((sum, shipment) => sum + shipment.shippedQuantity, 0);
+    const orderConfirmed = ['APPROVED', 'IN_PRODUCTION', 'PACKED', 'SHIPPED', 'COMPLETED'].includes(po.status);
+    const fullyReceived = supplierOrders.length > 0 && supplierOrders.every(order => order.status === 'DELIVERED');
+    const inspectedLots = new Set(fabricChecks.map(check => check.fabricLot));
+    const completedFabricQC = acceptedLots.size > 0 && [...acceptedLots].every(lot => inspectedLots.has(lot));
+    const quantityStatus = (quantity: number): OrderMilestone['status'] => {
+      if (quantity >= po.orderQuantity) return 'COMPLETED';
+      return quantity > 0 ? 'IN_PROGRESS' : 'PENDING';
+    };
+    const latestDate = (timestamps: string[]) => timestamps.sort().pop();
+    const milestones: OrderMilestone[] = [];
+    const addMilestone = (stageCode: string, stageName: string, department: string,
+      status: OrderMilestone['status'], summary: string, evidence: Partial<Pick<OrderMilestone, 'completedAt' | 'actor' | 'metrics' | 'passedQualityGate'>> = {}) => {
+      const { completedAt, ...details } = evidence;
+      milestones.push({
+        stageNumber: milestones.length + 1, stageCode, stageName, department, status, summary,
+        completedAt: status === 'COMPLETED' ? completedAt : undefined,
+        ...details
+      });
+    };
+
+    addMilestone('BUYER_PO_CONTRACT', 'Buyer order', 'Merchandising',
+      po.status === 'CANCELLED' ? 'FLAGGED' : orderConfirmed ? 'COMPLETED' : 'IN_PROGRESS',
+      `Order status: ${po.status}.`, { metrics: { orderQuantity: po.orderQuantity } });
+    addMilestone('TECHPACK_AND_COSTING', 'Tech pack and costing', 'Product Development',
+      techPack?.isApproved && costing?.status === 'APPROVED' ? 'COMPLETED' : techPack || costing ? 'IN_PROGRESS' : 'PENDING',
+      `Tech pack: ${techPack?.version ?? 'pending'}. Costing: ${costing?.status ?? 'pending'}.`,
+      { completedAt: costing?.updatedAt, actor: costing?.approvedBy });
+    addMilestone('RAW_MATERIAL_PROCUREMENT', 'Material procurement', 'Supply Chain',
+      fullyReceived ? 'COMPLETED' : requisitions.length ? 'IN_PROGRESS' : 'PENDING',
+      `${receipts.length} goods receipts linked to this order.`,
+      { completedAt: latestDate(receipts.map(receipt => receipt.createdAt)), metrics: { requisitions: requisitions.length, supplierOrders: supplierOrders.length } });
+    addMilestone('FABRIC_4POINT_INSPECTION', 'Fabric inspection', 'Quality',
+      rejectedRolls.length ? 'FLAGGED' : completedFabricQC ? 'COMPLETED' : fabricChecks.length ? 'IN_PROGRESS' : 'PENDING',
+      `${fabricChecks.length} rolls inspected; ${rejectedRolls.length} rejected.`,
+      { completedAt: latestDate(fabricChecks.map(check => check.inspectedAt)), passedQualityGate: completedFabricQC && rejectedRolls.length === 0 });
+    addMilestone('CUTTING_AND_QR_BUNDLING', 'Cutting and bundling', 'Cutting', quantityStatus(cutQuantity),
+      `${cutQuantity} of ${po.orderQuantity} pieces cut.`, { completedAt: latestDate(cuts.map(cut => cut.updatedAt)), metrics: { cutQuantity } });
+    addMilestone('SEWING_LINE_PRODUCTION', 'Sewing', 'Production', quantityStatus(sewnQuantity),
+      `${sewnQuantity} of ${po.orderQuantity} good pieces recorded.`,
+      { completedAt: latestDate(sewing.map(log => log.timestamp)), metrics: { sewnQuantity } });
+    addMilestone('INLINE_QA_AND_REWORK', 'Inline quality and rework', 'Quality',
+      openDefects.some(defect => defect.severity === 'CRITICAL') ? 'FLAGGED' : openDefects.length ? 'IN_PROGRESS' : defects.length ? 'COMPLETED' : 'PENDING',
+      `${openDefects.length} open defect records.`,
+      { metrics: { recordedDefects: defects.length, openDefects: openDefects.length } });
+    addMilestone('FINISHING_AND_CARTON_PACKING', 'Finishing and carton packing', 'Finishing', quantityStatus(packedQuantity),
+      `${packedQuantity} pieces packed into ${cartons.length} cartons.`,
+      { completedAt: latestDate(cartons.map(carton => carton.packedAt)), metrics: { packedQuantity, cartons: cartons.length } });
+    addMilestone('AQL_PRE_SHIPMENT_AUDIT', 'Final inspection', 'Quality',
+      aql ? aql.overallResult === 'ACCEPTED_PASS' ? 'COMPLETED' : 'FLAGGED' : 'PENDING',
+      aql ? `Inspection outcome: ${aql.overallResult}.` : 'Awaiting final inspection.',
+      aql && { completedAt: aql.inspectionDate, actor: aql.qaManagerSignoff, passedQualityGate: aql.overallResult === 'ACCEPTED_PASS', metrics: { certificate: aql.certificateNumber } });
+    addMilestone('EXPORT_DISPATCH_AND_MARGIN', 'Export dispatch', 'Commercial',
+      dispatchedQuantity >= po.orderQuantity ? 'COMPLETED' : shipments.length ? 'IN_PROGRESS' : 'PENDING',
+      `${dispatchedQuantity} of ${po.orderQuantity} pieces dispatched.`,
+      { completedAt: latestDate(dispatched.map(shipment => shipment.updatedAt)), metrics: { dispatchedQuantity, shipments: shipments.length } });
+
+    const blocker = milestones.find(stage => stage.status === 'FLAGGED');
+    const current = blocker ?? milestones.find(stage => stage.status !== 'COMPLETED') ?? milestones[milestones.length - 1];
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date());
+    const overdue = dispatchedQuantity < po.orderQuantity && po.exFactoryDeliveryDate.slice(0, 10) < today;
     return {
       poNumber: po.poNumber,
-      buyerName: buyer?.name || 'H&M Hennes & Mauritz GBC AB',
-      styleNumber: style?.styleNumber || 'TSH-2026-001',
+      buyerName: po.buyerName,
+      styleNumber: po.styleNumber,
       orderQuantity: po.orderQuantity,
       unitPriceUsd: po.unitPriceUsd,
       totalRevenueUsd: po.orderQuantity * po.unitPriceUsd,
       deliveryDate: po.exFactoryDeliveryDate,
-      currentStage: shipment?.status === 'GATE_OUT' ? 'EXPORT_DISPATCH' : 'FINISHING_AND_CARTON_PACKING',
-      overallHealth: 'HEALTHY_ON_TRACK',
+      currentStage: current.stageCode,
+      overallHealth: blocker ? 'ACTION_REQUIRED' : overdue ? 'DELAYED_RISK' : 'HEALTHY_ON_TRACK',
       milestones,
-      bottleneckAlert: undefined
+      bottleneckAlert: blocker?.summary ?? (overdue ? 'The ex-factory date has passed with quantity still open.' : undefined)
     };
   }
 
   public getExecutiveBiSummary(): ExecutiveBiSummary {
-    const totalUnits = this.purchaseOrders.reduce((sum, p) => sum + p.orderQuantity, 0);
-    const totalRevenueUsd = this.purchaseOrders.reduce((sum, p) => sum + (p.orderQuantity * p.unitPriceUsd), 0);
-    const shippedOrders = this.shipments.filter(s => s.status === 'GATE_OUT' || s.status === 'COMPLETED' || s.status === 'PORT_DELIVERED').length;
-    const activeProductionOrders = Math.max(1, this.purchaseOrders.length - shippedOrders);
-
-    const operationalMachines = this.machines.filter(m => m.status === 'OPERATIONAL').length;
-    const breakdownMachines = this.machines.filter(m => m.status === 'BREAKDOWN_STOPPED').length;
-    const uptimePct = Math.round((operationalMachines / (this.machines.length || 1)) * 100);
-
-    const presentWorkers = this.attendanceRecords.filter(a => a.status === 'PRESENT' || a.status === 'LATE').length;
-    const totalEmployees = Math.max(1, this.employees.length);
-    const attendancePct = Number(((presentWorkers / totalEmployees) * 100).toFixed(1));
-    const totalOtHours = this.attendanceRecords.reduce((sum, a) => sum + a.overtimeHours, 0);
+    const ratio = (numerator: number, denominator: number) =>
+      denominator > 0 ? Number((100 * numerator / denominator).toFixed(1)) : null;
+    const orders = this.purchaseOrders.filter(order => order.status !== 'CANCELLED');
+    const totalUnits = orders.reduce((sum, order) => sum + order.orderQuantity, 0);
+    const totalRevenueUsd = orders.reduce((sum, order) => sum + order.orderQuantity * order.unitPriceUsd, 0);
+    const dispatchedByOrder = new Map<string, number>();
+    for (const shipment of this.shipments) {
+      if (['GATE_OUT', 'IN_TRANSIT', 'PORT_DELIVERED', 'CUSTOMS_CLEARED', 'COMPLETED'].includes(shipment.status)) {
+        dispatchedByOrder.set(shipment.poId, (dispatchedByOrder.get(shipment.poId) ?? 0) + shipment.shippedQuantity);
+      }
+    }
+    const shippedOrders = orders.filter(order => (dispatchedByOrder.get(order.id) ?? 0) >= order.orderQuantity).length;
+    const operationalMachines = this.machines.filter(machine => machine.status === 'OPERATIONAL').length;
+    const breakdownMachines = this.machines.filter(machine => machine.status === 'BREAKDOWN_STOPPED').length;
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date());
+    const activeEmployees = this.employees.filter(employee => employee.status !== 'TERMINATED');
+    const latestAttendance = new Map<string, AttendanceRecord>();
+    for (const record of this.attendanceRecords) {
+      if (record.date === today && !latestAttendance.has(record.employeeId)) latestAttendance.set(record.employeeId, record);
+    }
+    const attendanceToday = activeEmployees.flatMap(employee => {
+      const record = latestAttendance.get(employee.id);
+      return record ? [record] : [];
+    });
+    const presentWorkers = attendanceToday.filter(record => record.status === 'PRESENT' || record.status === 'LATE').length;
+    const sewing = this.sewingHourlyLogs.filter(log => log.date === today);
+    const lineLogs = new Map<string, SewingHourlyOutput[]>();
+    for (const log of sewing) {
+      const entries = lineLogs.get(log.lineId) ?? [];
+      entries.push(log);
+      lineLogs.set(log.lineId, entries);
+    }
+    const dhu = (defects: SewingDefectRecord[]) => ratio(
+      defects.reduce((sum, defect) => sum + defect.defectQty, 0),
+      defects.reduce((sum, defect) => sum + defect.inspectedGarments, 0)
+    );
+    const linesEfficiency = [...lineLogs.values()].map(logs => {
+      const targetPcs = logs.reduce((sum, log) => sum + log.targetQty, 0);
+      const outputPcs = logs.reduce((sum, log) => sum + log.actualQty, 0);
+      return {
+        lineNumber: logs[0].lineNumber,
+        outputPcs,
+        targetPcs,
+        efficiencyPercent: ratio(outputPcs, targetPcs),
+        dhuPercent: dhu(this.sewingDefects.filter(defect => defect.lineId === logs[0].lineId))
+      };
+    });
+    const actual = sewing.reduce((sum, log) => sum + log.actualQty, 0);
+    const rejected = sewing.reduce((sum, log) => sum + log.rejectedQty, 0);
+    const audit = [...this.complianceAudits].filter(record => record.status !== 'SCHEDULED')
+      .sort((first, second) => second.auditDate.localeCompare(first.auditDate))[0];
 
     return {
-      pipeline: {
-        totalOrders: this.purchaseOrders.length,
-        totalUnits,
-        totalRevenueUsd,
-        shippedOrders,
-        activeProductionOrders
-      },
+      pipeline: { totalOrders: orders.length, totalUnits, totalRevenueUsd, shippedOrders,
+        activeProductionOrders: orders.filter(order => order.status === 'IN_PRODUCTION').length },
       efficiency: {
-        overallOeePercentage: 85.1,
-        availabilityPercentage: 94.2,
-        performancePercentage: 91.8,
-        qualityPercentage: 98.4,
-        activeLinesCount: 4,
-        linesEfficiency: [
-          { lineNumber: 'Line 01', efficiencyPercent: 91.4, outputPcs: 622, targetPcs: 680, dhuPercent: 1.6 },
-          { lineNumber: 'Line 02', efficiencyPercent: 88.7, outputPcs: 580, targetPcs: 654, dhuPercent: 1.0 },
-          { lineNumber: 'Line 03', efficiencyPercent: 93.1, outputPcs: 450, targetPcs: 483, dhuPercent: 0.56 },
-          { lineNumber: 'Line 04', efficiencyPercent: 86.5, outputPcs: 510, targetPcs: 590, dhuPercent: 1.0 }
-        ]
+        overallOeePercentage: null,
+        availabilityPercentage: null,
+        performancePercentage: null,
+        qualityPercentage: ratio(actual - rejected, actual),
+        activeLinesCount: linesEfficiency.length,
+        linesEfficiency
       },
       quality: {
-        factoryDhuPercentage: 1.18,
-        aqlPassRatePercentage: 100.0,
-        reworkResolvedCount: this.reworkOrders.filter(r => r.status === 'RE_INSPECTED_PASS').length || 2,
-        capaActiveCount: this.capaRecords.length || 2
+        factoryDhuPercentage: dhu(this.sewingDefects),
+        aqlPassRatePercentage: ratio(this.aqlInspections.filter(record => record.overallResult === 'ACCEPTED_PASS').length, this.aqlInspections.length),
+        reworkResolvedCount: this.reworkOrders.filter(record => record.status === 'RE_INSPECTED_PASS').length,
+        capaActiveCount: this.capaRecords.filter(record => record.status === 'APPROVED_ACTIVE').length
       },
       workforce: {
-        enrolledEmployees: this.employees.length,
+        enrolledEmployees: activeEmployees.length,
         presentToday: presentWorkers,
-        attendanceRatePercentage: attendancePct,
-        overtimeHoursToday: totalOtHours
+        attendanceRatePercentage: attendanceToday.length ? ratio(presentWorkers, activeEmployees.length) : null,
+        overtimeHoursToday: attendanceToday.reduce((sum, record) => sum + record.overtimeHours, 0)
       },
       machinery: {
         totalFleetMachines: this.machines.length,
         operationalCount: operationalMachines,
         breakdownCount: breakdownMachines,
-        operationalUptimePercentage: uptimePct
+        operationalUptimePercentage: ratio(operationalMachines, this.machines.length)
       },
       compliance: {
-        rating: 'GREEN_COMPLIANT',
-        lastAuditScore: 94.5,
-        criticalFindings: 0
+        rating: audit?.overallRating ?? 'UNASSESSED',
+        lastAuditScore: audit?.scorePercentage ?? null,
+        criticalFindings: this.complianceAudits.flatMap(record => record.findings)
+          .filter(finding => finding.severity === 'CRITICAL' && finding.status === 'OPEN').length
       }
     };
   }
@@ -3619,14 +3796,22 @@ class SystemStore {
     return newAlert;
   }
 
-  public getDefectsPareto(): DefectParetoItem[] {
-    return [
-      { defectName: 'Skipped Stitch on Collar / Placket', category: 'SEWING_WORKMANSHIP', count: 18, percentageOfTotal: 34.6, affectedLines: ['Line 01', 'Line 02'] },
-      { defectName: 'Seam Puckering along Side Seam', category: 'FEED_DOG_TENSION', count: 14, percentageOfTotal: 26.9, affectedLines: ['Line 04'] },
-      { defectName: 'Broken Needle Fragment in Seam', category: 'SAFETY_CRITICAL', count: 8, percentageOfTotal: 15.4, affectedLines: ['Line 03'] },
-      { defectName: 'Uneven Bottom Hem Twin Needle', category: 'OPERATOR_HANDLING', count: 7, percentageOfTotal: 13.5, affectedLines: ['Line 02'] },
-      { defectName: 'Oil Stains / Lubricant Drop', category: 'MACHINE_MAINTENANCE', count: 5, percentageOfTotal: 9.6, affectedLines: ['Line 01', 'Line 04'] }
-    ];
+  public getDefectsPareto(defects: SewingDefectRecord[]): DefectParetoItem[] {
+    const groups = new Map<string, { defectName: string; category: string; count: number; lines: Set<string> }>();
+    let total = 0;
+    for (const defect of defects) {
+      const key = JSON.stringify([defect.defectCode, defect.severity]);
+      const group = groups.get(key) ?? {
+        defectName: defect.defectName, category: defect.severity, count: 0, lines: new Set<string>()
+      };
+      group.count += defect.defectQty;
+      group.lines.add(defect.lineNumber);
+      groups.set(key, group);
+      total += defect.defectQty;
+    }
+    return [...groups.values()].sort((first, second) => second.count - first.count).map(({ lines, ...group }) => ({
+      ...group, percentageOfTotal: total ? Number((100 * group.count / total).toFixed(1)) : 0, affectedLines: [...lines]
+    }));
   }
 
   public getFactoryComparison(): FactoryUnitComparison[] {
@@ -3657,4 +3842,13 @@ class SystemStore {
   }
 }
 
-export const store = new SystemStore();
+export const requestStore = new AsyncLocalStorage<SystemStore>();
+const developmentStore = new SystemStore(process.env.NODE_ENV !== 'production' && !process.env.DATABASE_URL);
+
+export const store = new Proxy(developmentStore, {
+  get(target, property) {
+    const activeStore = requestStore.getStore() ?? target;
+    const value = Reflect.get(activeStore, property, activeStore);
+    return typeof value === 'function' ? value.bind(activeStore) : value;
+  }
+});

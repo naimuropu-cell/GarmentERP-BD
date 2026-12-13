@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 import { ReworkOrder, CapaRecord, ReworkStatus } from '../../types/qa';
 
-export const ReworkCapaView: React.FC = () => {
+import { emptyQualitySetup, qualityPath } from './qualitySetup';
+
+export const ReworkCapaView: React.FC<{ factoryId: string; canRework: boolean; canManageCapa: boolean }> = ({ factoryId, canRework, canManageCapa }) => {
+  const [setup, setSetup] = useState(emptyQualitySetup);
   const [activeTab, setActiveTab] = useState<'rework' | 'capa'>('rework');
   const [reworkOrders, setReworkOrders] = useState<ReworkOrder[]>([]);
   const [capaRecords, setCapaRecords] = useState<CapaRecord[]>([]);
@@ -28,8 +31,7 @@ export const ReworkCapaView: React.FC = () => {
   const [showCapaModal, setShowCapaModal] = useState(false);
   const [capaTitle, setCapaTitle] = useState('');
   const [issueDescription, setIssueDescription] = useState('');
-  const [lineId, setLineId] = useState('line-sew-01');
-  const [lineNumber, setLineNumber] = useState('Sewing Line 01 (Polo Shirt Specialist)');
+  const [lineId, setLineId] = useState('');
   const [defectType, setDefectType] = useState('Repetitive Open Seam on Armhole');
   const [why1, setWhy1] = useState('Seam failed tensile pull test after wash.');
   const [why2, setWhy2] = useState('Stitch tension was too tight causing thread snapping under stretch.');
@@ -46,11 +48,13 @@ export const ReworkCapaView: React.FC = () => {
     try {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      const [rwkRes, capaRes] = await Promise.all([
-        fetch('/api/v1/qa/rework-orders', { headers }).then(r => r.json()),
-        fetch('/api/v1/qa/capa', { headers }).then(r => r.json())
+      const [settings, rwkRes, capaRes] = await Promise.all([
+        fetch(qualityPath(factoryId, 'setup'), { headers }).then(response => response.json()),
+        fetch(qualityPath(factoryId, 'rework-orders'), { headers }).then(r => r.json()),
+        fetch(qualityPath(factoryId, 'capa'), { headers }).then(r => r.json())
       ]);
 
+      if (settings.success) setSetup(settings.data);
       if (rwkRes.success) setReworkOrders(rwkRes.data);
       if (capaRes.success) setCapaRecords(capaRes.data);
     } catch (err) {
@@ -62,7 +66,7 @@ export const ReworkCapaView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
   const handleUpdateReworkStatus = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +74,7 @@ export const ReworkCapaView: React.FC = () => {
 
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch(`/api/v1/qa/rework-orders/${selectedRework.id}/status`, {
+      const res = await fetch(qualityPath(factoryId, `rework-orders/${selectedRework.id}/status`), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -99,7 +103,7 @@ export const ReworkCapaView: React.FC = () => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch('/api/v1/qa/capa', {
+      const res = await fetch(qualityPath(factoryId, 'capa'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -109,7 +113,6 @@ export const ReworkCapaView: React.FC = () => {
           title: capaTitle,
           issueDescription,
           lineId,
-          lineNumber,
           defectType,
           why1,
           why2,
@@ -139,7 +142,7 @@ export const ReworkCapaView: React.FC = () => {
   const handleVerifyCapa = async (capaId: string) => {
     try {
       const token = localStorage.getItem('garment_access_token');
-      const res = await fetch(`/api/v1/qa/capa/${capaId}/verify`, {
+      const res = await fetch(qualityPath(factoryId, `capa/${capaId}/verify`), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -189,6 +192,7 @@ export const ReworkCapaView: React.FC = () => {
           {activeTab === 'capa' && (
             <button
               onClick={() => setShowCapaModal(true)}
+              disabled={!canManageCapa || !setup.lines.length}
               className="flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer"
             >
               <Plus className="h-4 w-4" />
@@ -294,6 +298,7 @@ export const ReworkCapaView: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-center">
                         <button
+                          disabled={!canRework}
                           onClick={() => {
                             setSelectedRework(r);
                             setRepairedQty(r.repairedQty || r.quarantineQty);
@@ -347,6 +352,7 @@ export const ReworkCapaView: React.FC = () => {
                     {!isApproved && (
                       <button
                         onClick={() => handleVerifyCapa(capa.id)}
+                        disabled={!canManageCapa}
                         className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition flex items-center gap-1.5 shrink-0"
                       >
                         <UserCheck className="w-4 h-4" />
@@ -534,18 +540,12 @@ export const ReworkCapaView: React.FC = () => {
                 <div>
                   <label className="text-xs font-semibold text-slate-700">Sewing Line</label>
                   <select
-                    value={lineId}
-                    onChange={(e) => {
-                      setLineId(e.target.value);
-                      setLineNumber(e.target.options[e.target.selectedIndex].text);
-                    }}
+                    aria-label="Sewing line" required value={lineId}
+                    onChange={event => setLineId(event.target.value)}
                     className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
                   >
-                    <option value="line-sew-01">Sewing Line 01 (Polo Shirt Specialist)</option>
-                    <option value="line-sew-02">Sewing Line 02 (Basic Crew Neck Tee)</option>
-                    <option value="line-sew-03">Sewing Line 03 (Fleece Hoodie Line)</option>
-                    <option value="line-sew-04">Sewing Line 04 (Denim Jacket Assembly)</option>
-                    <option value="line-sew-05">Sewing Line 05 (Woven Chino Pant)</option>
+                    <option value="">Select a line</option>
+                    {setup.lines.map(line => <option key={line.id} value={line.id}>{line.name}</option>)}
                   </select>
                 </div>
                 <div>

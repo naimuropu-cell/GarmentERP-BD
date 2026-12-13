@@ -23,7 +23,7 @@ import { AqlSamplingView } from './modules/qa/AqlSamplingView';
 import { ShipmentView } from './modules/shipment/ShipmentView';
 import { OperationsView } from './modules/operations/OperationsView';
 import { AnalyticsView } from './modules/analytics/AnalyticsView';
-import { DEMO_PROFILES } from './services/api';
+import { api, DEMO_PROFILES } from './services/api';
 import { SystemRoleCode, User } from './types';
 import { ToastProvider } from './context/ToastContext';
 import { LanguageProvider } from './context/LanguageContext';
@@ -33,7 +33,7 @@ export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('overview');
   const [currentSubTab, setCurrentSubTab] = useState<string | undefined>(undefined);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
-  const [selectedFactoryId, setSelectedFactoryId] = useState<string>('fac-dhaka-01');
+  const [selectedFactoryId, setSelectedFactoryId] = useState('');
   const [loading, setLoading] = useState(true);
 
   const handleSelectTab = (tabId: string, subTab?: string) => {
@@ -41,95 +41,45 @@ export const App: React.FC = () => {
     setCurrentSubTab(subTab);
   };
 
-  // Initialize session
+  useEffect(() => {
+    document.getElementById('workspace-content')?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+  }, [currentTab, currentSubTab]);
+
+  const handleLogin = (user: User) => {
+    setCurrentUser(user);
+    setSelectedFactoryId(user.factories[0]?.id ?? '');
+  };
+
   useEffect(() => {
     const initSession = async () => {
-      const token = localStorage.getItem('garment_access_token');
-      if (token) {
-        try {
-          const res = await fetch('/api/v1/auth/me', {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          const json = await res.json();
-          if (json.success && json.data) {
-            setCurrentUser(json.data);
-            if (json.data.factories?.[0]) {
-              setSelectedFactoryId(json.data.factories[0].id);
-            }
-            setLoading(false);
-            return;
-          }
-        } catch (e) {
-          console.warn('Backend offline or token expired', e);
-        }
+      if (api.getToken()) {
+        const session = await api.getMe();
+        if (session.success && session.data) handleLogin(session.data);
+        else api.setToken(null);
       }
-
-      // Default to Super Admin for seamless immediate demo
-      const defaultProf = DEMO_PROFILES.SUPER_ADMIN;
-      setCurrentUser({
-        id: 'usr-admin-01',
-        email: defaultProf.email,
-        fullName: 'Engr. Naimur Rahman (System Architect)',
-        phone: '+8801700000001',
-        role: {
-          code: 'SUPER_ADMIN',
-          name: 'Super Administrator',
-          description: 'System owner with full platform sovereignty and audit privileges',
-          permissions: ['all']
-        },
-        factories: [
-          { id: 'fac-dhaka-01', name: 'Apex Garments — Dhaka Unit (Savar)', code: 'AG-SAVAR-01', division: 'Dhaka' },
-          { id: 'fac-gazipur-02', name: 'Apex Garments — Gazipur Complex', code: 'AG-GAZI-02', division: 'Dhaka' }
-        ]
-      });
       setLoading(false);
     };
 
-    initSession();
+    void initSession();
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('garment_access_token');
+    api.setToken(null);
     setCurrentUser(null);
+    setCurrentTab('overview');
+    setCurrentSubTab(undefined);
   };
 
-  const handleSwitchRole = (roleCode: SystemRoleCode) => {
-    const prof = DEMO_PROFILES[roleCode];
-    if (!prof) return;
-
-    const mockPermissions: Record<SystemRoleCode, string[]> = {
-      SUPER_ADMIN: ['all'],
-      FACTORY_ADMIN: ['users:view', 'org:manage', 'org:view', 'audit:view'],
-      MANAGEMENT: ['org:view', 'audit:view', 'costing:approve', 'orders:approve'],
-      MERCHANDISER: ['org:view', 'buyers:manage', 'styles:manage', 'costing:manage', 'orders:manage'],
-      PURCHASE_OFFICER: ['org:view', 'suppliers:manage', 'requisitions:manage'],
-      STORE_OFFICER: ['org:view', 'inventory:manage', 'inventory:issue', 'inventory:adjust'],
-      PROD_PLANNER: ['org:view', 'production:plan'],
-      PROD_SUPERVISOR: ['org:view', 'production:cutting', 'production:sewing', 'production:finishing', 'production:packing'],
-      QA_MANAGER: ['org:view', 'qc:inspect', 'qc:aql_approve', 'qc:defects_manage', 'qc:rework_manage', 'qc:capa_manage'],
-      QC_INSPECTOR: ['org:view', 'qc:inspect', 'qc:defects_manage', 'qc:rework_manage'],
-      COMMERCIAL_OFFICER: ['org:view', 'shipment:approve'],
-      HR_OFFICER: ['org:view', 'hr:manage'],
-      FINANCE_OFFICER: ['org:view', 'finance:manage', 'costing:approve'],
-      MAINTENANCE_OFFICER: ['org:view', 'maintenance:manage']
-    };
-
-    setCurrentUser({
-      id: `usr-${roleCode.toLowerCase()}`,
-      email: prof.email,
-      fullName: `${prof.title} (Active Persona)`,
-      phone: '+8801700000000',
-      role: {
-        code: roleCode,
-        name: prof.title,
-        description: prof.dept,
-        permissions: mockPermissions[roleCode] || ['org:view']
-      },
-      factories: [
-        { id: 'fac-dhaka-01', name: 'Apex Garments — Dhaka Unit (Savar)', code: 'AG-SAVAR-01', division: 'Dhaka' },
-        { id: 'fac-gazipur-02', name: 'Apex Garments — Gazipur Complex', code: 'AG-GAZI-02', division: 'Dhaka' }
-      ]
-    });
+  const handleSwitchRole = async (roleCode: SystemRoleCode) => {
+    if (!import.meta.env.DEV) return;
+    const profile = DEMO_PROFILES[roleCode];
+    const response = await api.login(profile.email, profile.pass);
+    if (response.success && response.data) {
+      handleLogin(response.data.user);
+      setCurrentTab('overview');
+      setCurrentSubTab(undefined);
+    }
   };
 
   if (loading) {
@@ -144,13 +94,16 @@ export const App: React.FC = () => {
   }
 
   if (!currentUser) {
-    return <LoginView onLoginSuccess={(u) => setCurrentUser(u)} />;
+    return <LanguageProvider><LoginView onLoginSuccess={handleLogin} /></LanguageProvider>;
   }
+
+  const selectedFactoryName = currentUser.factories.find(factory => factory.id === selectedFactoryId)?.name;
 
   return (
     <LanguageProvider>
       <ToastProvider>
-        <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex flex-col">
+        <div className="flex min-h-screen flex-col bg-[var(--work-background)] text-slate-900 lg:h-dvh">
+          <a href="#workspace-content" className="sr-only z-50 rounded bg-white p-2 focus:not-sr-only focus:absolute focus:m-2">Skip to content</a>
           {/* Top Navbar */}
           <Navbar
             user={currentUser}
@@ -158,27 +111,26 @@ export const App: React.FC = () => {
             currentSubTab={currentSubTab}
             onSelectTab={handleSelectTab}
             onLogout={handleLogout}
-            onSwitchRole={handleSwitchRole}
+            onSwitchRole={import.meta.env.DEV ? handleSwitchRole : undefined}
             selectedFactory={selectedFactoryId}
             onSelectFactory={(id) => setSelectedFactoryId(id)}
           />
 
-          {/* Main Workspace Layout */}
-          <div className="flex-1 flex overflow-hidden">
-            {/* Left Sidebar */}
-            <Sidebar
-              currentTab={currentTab}
-              currentSubTab={currentSubTab}
-              onSelectTab={handleSelectTab}
-              user={currentUser}
-              isCollapsed={isSidebarCollapsed}
-              onToggleCollapse={() => setIsSidebarCollapsed(prev => !prev)}
-            />
+          <div className="flex min-w-0 flex-1 lg:min-h-0">
+            <div className="hidden shrink-0 lg:flex">
+              <Sidebar
+                currentTab={currentTab}
+                currentSubTab={currentSubTab}
+                onSelectTab={handleSelectTab}
+                user={currentUser}
+                isCollapsed={isSidebarCollapsed}
+                onToggleCollapse={() => setIsSidebarCollapsed(prev => !prev)}
+              />
+            </div>
 
-            {/* Content Area */}
-            <main className="flex-1 overflow-y-auto bg-[#F7F8FA] pb-16">
+            <main id="workspace-content" tabIndex={-1} className="min-w-0 flex-1 overflow-x-auto pb-10 lg:overflow-y-auto">
               {currentTab === 'overview' && (
-                <OverviewDashboard user={currentUser} onNavigate={(tab, sub) => handleSelectTab(tab, sub)} />
+                <OverviewDashboard key={selectedFactoryId} factoryId={selectedFactoryId} factoryName={selectedFactoryName} onNavigate={(tab, sub) => handleSelectTab(tab, sub)} />
               )}
 
               {currentTab === 'organization' && (
@@ -205,7 +157,7 @@ export const App: React.FC = () => {
               )}
 
               {currentTab === 'orders' && (
-                <PurchaseOrderView />
+                <PurchaseOrderView key={selectedFactoryId} factoryId={selectedFactoryId} factoryName={selectedFactoryName} canManageOrders={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('orders:manage')} />
               )}
 
               {currentTab === 'costing' && (
@@ -225,35 +177,44 @@ export const App: React.FC = () => {
               )}
 
               {currentTab === 'cutting' && (
-                <CuttingView />
+                <CuttingView key={selectedFactoryId} factoryId={selectedFactoryId}
+                  canCut={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('production:cutting')} />
               )}
 
               {currentTab === 'sewing' && (
-                <SewingView />
+                <SewingView key={selectedFactoryId} factoryId={selectedFactoryId}
+                  canSew={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('production:sewing')} />
               )}
 
               {currentTab === 'finishing' && (
-                <FinishingPackingView />
+                <FinishingPackingView key={selectedFactoryId} factoryId={selectedFactoryId}
+                  canFinish={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('production:finishing')}
+                  canPack={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('production:packing')} />
               )}
 
               {currentTab === 'fabric-qc' && (
-                <FabricInspectionView />
+                <FabricInspectionView factoryId={selectedFactoryId} key={selectedFactoryId}
+                  canInspect={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('qc:inspect')} />
               )}
 
               {currentTab === 'sewing-qc' && (
-                <InlineQualityView />
+                <InlineQualityView factoryId={selectedFactoryId} key={selectedFactoryId}
+                  canInspect={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('qc:inspect')} />
               )}
 
               {currentTab === 'rework-capa' && (
-                <ReworkCapaView />
+                <ReworkCapaView factoryId={selectedFactoryId} key={selectedFactoryId}
+                  canRework={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('qc:rework_manage')}
+                  canManageCapa={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('qc:capa_manage')} />
               )}
 
               {currentTab === 'aql-audit' && (
-                <AqlSamplingView />
+                <AqlSamplingView factoryId={selectedFactoryId} key={selectedFactoryId}
+                  canApprove={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('qc:aql_approve')} />
               )}
 
               {currentTab === 'shipment' && (
-                <ShipmentView 
+                <ShipmentView signatory={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('shipment:approve') ? currentUser.fullName : undefined}
                   key={currentSubTab || 'shipments'} 
                   initialSubTab={(currentSubTab as any) || 'shipments'} 
                 />

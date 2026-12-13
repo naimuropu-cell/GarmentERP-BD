@@ -22,17 +22,20 @@ import {
   SecurityGatePass, 
   ShipmentStatus 
 } from '../../types/shipment';
+import { BuyerPurchaseOrder } from '../../types/merchandising';
 import { useToast } from '../../context/ToastContext';
 import { exportToCsv } from '../../utils/exportCsv';
+import { ShipmentDocuments } from './ShipmentDocuments';
 import { PrintableGatePass } from './PrintableGatePass';
 import { PrintableInvoice } from './PrintableInvoice';
 import { ConfirmModal } from '../../components/common/ConfirmModal';
 
 interface ShipmentViewProps {
+  signatory?: string;
   initialSubTab?: 'shipments' | 'invoices' | 'packing' | 'gatepass';
 }
 
-export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shipments' }) => {
+export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shipments', signatory }) => {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<'shipments' | 'invoices' | 'packing' | 'gatepass'>(initialSubTab);
 
@@ -68,11 +71,17 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
 
   // Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [poNumberInput, setPoNumberInput] = useState('PO-2026-001');
-  const [vesselInput, setVesselInput] = useState('MSC ARIES (Voyage 2608W)');
-  const [etdInput, setEtdInput] = useState('2026-07-02');
-  const [etaInput, setEtaInput] = useState('2026-07-28');
-  const [qtyInput, setQtyInput] = useState(5000);
+  const [documentShipmentId, setDocumentShipmentId] = useState('');
+  const documentShipment = shipments.find(shipment => shipment.id === documentShipmentId &&
+    ['PLANNED', 'DOCS_PREPARED'].includes(shipment.status));
+  const [poNumberInput, setPoNumberInput] = useState('');
+  const [lotReference, setLotReference] = useState('');
+  const [orders, setOrders] = useState<BuyerPurchaseOrder[]>([]);
+  const selectedOrder = orders.find(order => order.poNumber === poNumberInput);
+  const [vesselInput, setVesselInput] = useState('');
+  const [etdInput, setEtdInput] = useState('');
+  const [etaInput, setEtaInput] = useState('');
+  const [qtyInput, setQtyInput] = useState(1);
   const [gateCheckStatus, setGateCheckStatus] = useState<{ verified: boolean; message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -114,40 +123,38 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
     fetchAllData();
   }, []);
 
-  // Real-time Quality Gate Checker
-  const checkQualityGate = async (poNum: string) => {
-    if (!poNum.trim()) {
-      setGateCheckStatus(null);
-      return;
-    }
-    try {
-      const res = await fetch(`/api/v1/shipments/verify-gate?poNumber=${encodeURIComponent(poNum)}`, { headers });
-      const json = await res.json();
-      if (json.success && json.data.verified) {
-        setGateCheckStatus({
-          verified: true,
-          message: `Quality Gate Cleared: AQL Certificate ${json.data.aqlRecord.certificateNumber} (ACCEPTED PASS)`
-        });
-      } else {
-        setGateCheckStatus({
-          verified: false,
-          message: json.data?.error || 'Quality Gate Violation: No certified ACCEPTED PASS AQL audit found.'
-        });
-      }
-    } catch (e) {
-      setGateCheckStatus({ verified: false, message: 'Failed to verify quality gate.' });
-    }
-  };
+  useEffect(() => {
+    if (!showCreateModal) return;
+    const controller = new AbortController();
+    void fetch('/api/v1/orders/po', { headers, signal: controller.signal })
+      .then(response => response.json())
+      .then(result => { if (result.success) setOrders(result.data); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [showCreateModal]);
 
   useEffect(() => {
-    if (showCreateModal) {
-      checkQualityGate(poNumberInput);
-    }
-  }, [showCreateModal, poNumberInput]);
+    setGateCheckStatus(null);
+    if (!showCreateModal || !poNumberInput || !lotReference.trim()) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ poNumber: poNumberInput, lotReference: lotReference.trim() });
+    void fetch(`/api/v1/shipments/verify-gate?${query}`, { headers, signal: controller.signal })
+      .then(response => response.json())
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setGateCheckStatus(result.success && result.data.verified
+          ? { verified: true, message: `Lot cleared by final inspection ${result.data.aqlRecord.certificateNumber}` }
+          : { verified: false, message: result.data?.error ?? 'This lot has no passing inspection.' });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setGateCheckStatus({ verified: false, message: 'Could not verify this lot.' });
+      });
+    return () => controller.abort();
+  }, [showCreateModal, poNumberInput, lotReference]);
 
   const handleCreateShipment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (gateCheckStatus && !gateCheckStatus.verified) {
+    if (!selectedOrder || !gateCheckStatus?.verified) {
       toast.error('Pre-shipment AQL quality gate has not passed. Export shipment is locked.', 'Quality Gate Violation');
       return;
     }
@@ -158,12 +165,13 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
         method: 'POST',
         headers,
         body: JSON.stringify({
-          poId: 'po-001',
-          poNumber: poNumberInput,
-          buyerId: 'byr-001',
-          buyerName: 'H&M Hennes & Mauritz GBC AB',
-          styleNumber: 'TSH-2026-001',
-          orderQuantity: Number(qtyInput),
+          poId: selectedOrder.id,
+          poNumber: selectedOrder.poNumber,
+          lotReference,
+          buyerId: selectedOrder.buyerId,
+          buyerName: selectedOrder.buyerName,
+          styleNumber: selectedOrder.styleNumber,
+          orderQuantity: selectedOrder.orderQuantity,
           shippedQuantity: Number(qtyInput),
           vesselOrFlight: vesselInput,
           etd: etdInput,
@@ -329,6 +337,7 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
         <div className="flex items-center gap-3">
           <button
             onClick={() => setShowCreateModal(true)}
+            disabled={!signatory}
             className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm flex items-center gap-2 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -400,7 +409,7 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
       <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-start gap-3">
         <BadgeCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
         <div className="text-xs text-slate-700 leading-relaxed">
-          <span className="font-bold text-emerald-900">Mandatory Pre-Shipment Quality Gate Active:</span> Under international buyer guidelines and GarmentERP BD export protocols, Commercial Invoicing, Packing List generation, and Security Gate Pass issuance are strictly locked until the Buyer PO achieves an authorized <strong>ISO 2859-1 Level II ACCEPTED PASS</strong> AQL certificate.
+          <span className="font-bold text-emerald-900">Mandatory Pre-Shipment Quality Gate Active:</span> Under international buyer guidelines and GarmentERP BD export protocols, Commercial Invoicing, Packing List generation, and Security Gate Pass issuance are strictly available once the shipment lot has a passing final inspection.
         </div>
       </div>
 
@@ -478,6 +487,9 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
             </button>
           </div>
 
+          {signatory && documentShipment && <ShipmentDocuments key={documentShipment.id} shipment={documentShipment}
+            signatory={signatory} onClose={() => setDocumentShipmentId('')} onSaved={fetchAllData} />}
+
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
@@ -524,6 +536,10 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
                     </td>
                     <td className="p-3.5">
                       {getStatusBadge(s.status)}
+                      {signatory && ['PLANNED', 'DOCS_PREPARED'].includes(s.status) && (
+                        <button type="button" className="mt-2 block rounded border border-slate-300 px-2 py-1 text-slate-800"
+                          onClick={() => setDocumentShipmentId(s.id)}>Shipment documents</button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -804,15 +820,17 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
             <form onSubmit={handleCreateShipment} className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Buyer Purchase Order (PO Number)</label>
-                <input
-                  type="text"
-                  value={poNumberInput}
-                  onChange={(e) => setPoNumberInput(e.target.value)}
-                  placeholder="e.g. PO-2026-001"
-                  required
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-xs focus:bg-white focus:ring-2 focus:ring-emerald-600 focus:border-transparent"
-                />
+                <select value={poNumberInput} onChange={event => setPoNumberInput(event.target.value)}
+                  required className="w-full rounded-xl border border-slate-200 p-2 text-slate-900">
+                  <option value="">Select a buyer PO</option>
+                  {orders.filter(order => order.status !== 'CANCELLED').map(order =>
+                    <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.buyerName} · {order.styleNumber}</option>)}
+                </select>
               </div>
+              <label className="block font-bold text-slate-700">Inspected lot reference
+                <input value={lotReference} onChange={event => setLotReference(event.target.value)}
+                  required className="mt-1 w-full rounded-xl border border-slate-200 p-2 font-normal text-slate-900" />
+              </label>
 
               {/* Quality Gate Verification Indicator */}
               {gateCheckStatus && (
@@ -886,7 +904,7 @@ export const ShipmentView: React.FC<ShipmentViewProps> = ({ initialSubTab = 'shi
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || (gateCheckStatus !== null && !gateCheckStatus.verified)}
+                  disabled={isSubmitting || !gateCheckStatus?.verified}
                   className={`px-5 py-2 rounded-xl text-white font-bold flex items-center gap-2 cursor-pointer ${
                     gateCheckStatus && !gateCheckStatus.verified
                       ? 'bg-slate-400 cursor-not-allowed'

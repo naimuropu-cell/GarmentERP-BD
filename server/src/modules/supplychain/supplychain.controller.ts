@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { AuthenticatedRequest } from '../../middleware/auth';
+import { AuthenticatedRequest, canAccessFactory } from '../../middleware/auth';
 import { store } from '../../services/store';
 
 export class SupplyChainController {
@@ -266,7 +266,9 @@ export class SupplyChainController {
   // ==========================================
   public static getGRNs(req: Request, res: Response) {
     try {
-      const grns = store.getAllGRNs();
+      const warehouses = new Set(store.getFactories().filter(factory => canAccessFactory((req as AuthenticatedRequest).user, factory.id))
+        .flatMap(factory => factory.warehouses.map(warehouse => warehouse.id)));
+      const grns = store.getAllGRNs().filter(receipt => warehouses.has(receipt.warehouseId));
       return res.status(200).json({
         success: true,
         data: grns,
@@ -280,7 +282,7 @@ export class SupplyChainController {
     }
   }
 
-  public static createGRN(req: Request, res: Response) {
+  public static createGRN(req: AuthenticatedRequest, res: Response) {
     try {
       const { grnNumber, spoNumber, supplierName, warehouseId, warehouseName, vehicleNumber, challanNumber, driverName, qcInspectionStatus, items } = req.body;
 
@@ -291,17 +293,22 @@ export class SupplyChainController {
         });
       }
 
+      const factory = store.getFactories().find(record => record.warehouses.some(warehouse => warehouse.id === warehouseId));
+      if (!factory || !canAccessFactory(req.user, factory.id)) {
+        return res.status(404).json({ success: false, error: { message: 'Warehouse not found.' } });
+      }
+      const warehouse = factory.warehouses.find(record => record.id === warehouseId);
       const grn = store.createGRN({
         grnNumber,
         spoNumber,
         supplierName: supplierName || 'Mill Vendor',
         warehouseId,
-        warehouseName: warehouseName || 'Central Bonded Warehouse',
+        warehouseName: warehouse?.name ?? warehouseName,
         receivedDate: new Date().toISOString(),
         vehicleNumber: vehicleNumber || 'DHAKA-METRO-1122',
         challanNumber: challanNumber || 'CH-0001',
         driverName: driverName || 'Driver Inbound',
-        qcInspectionStatus: qcInspectionStatus || 'PASSED',
+        qcInspectionStatus: qcInspectionStatus || 'PENDING_QC',
         items,
         receivedBy: (req as AuthenticatedRequest).user?.fullName || 'Store Officer'
       });
@@ -312,9 +319,9 @@ export class SupplyChainController {
         message: `Inbound GRN ${grn.grnNumber} recorded with automated binning & stock update.`
       });
     } catch (error: any) {
-      return res.status(500).json({
+      return res.status(400).json({
         success: false,
-        error: { code: 'SERVER_ERROR', message: error.message }
+        error: { code: 'RECEIPT_REJECTED', message: error.message }
       });
     }
   }
@@ -324,7 +331,9 @@ export class SupplyChainController {
   // ==========================================
   public static getStockInventory(req: Request, res: Response) {
     try {
-      const inventory = store.getStockInventory();
+      const warehouses = new Set(store.getFactories().filter(factory => canAccessFactory((req as AuthenticatedRequest).user, factory.id))
+        .flatMap(factory => factory.warehouses.map(warehouse => warehouse.id)));
+      const inventory = store.getStockInventory().filter(stock => warehouses.has(stock.warehouseId));
       return res.status(200).json({
         success: true,
         data: inventory,
@@ -338,9 +347,12 @@ export class SupplyChainController {
     }
   }
 
-  public static getStockTransactions(req: Request, res: Response) {
+  public static getStockTransactions(req: AuthenticatedRequest, res: Response) {
     try {
-      const transactions = store.getStockTransactions();
+      const warehouses = store.getFactories().filter(factory => canAccessFactory(req.user, factory.id))
+        .flatMap(factory => factory.warehouses);
+      const transactions = store.getStockTransactions().filter(transaction =>
+        req.user?.roleCode === 'SUPER_ADMIN' || warehouses.some(warehouse => transaction.warehouseId === warehouse.id));
       return res.status(200).json({
         success: true,
         data: transactions,
@@ -354,9 +366,9 @@ export class SupplyChainController {
     }
   }
 
-  public static issueStock(req: Request, res: Response) {
+  public static issueStock(req: AuthenticatedRequest, res: Response) {
     try {
-      const { sku, warehouseId, quantity, targetLine, referenceDoc, reason } = req.body;
+      const { sku, warehouseId, stockId, quantity, targetLine, referenceDoc, reason } = req.body;
 
       if (!sku || !quantity || Number(quantity) <= 0 || !targetLine) {
         return res.status(400).json({
@@ -365,9 +377,17 @@ export class SupplyChainController {
         });
       }
 
+      const accessibleWarehouses = new Set(store.getFactories().filter(factory => canAccessFactory(req.user, factory.id))
+        .flatMap(factory => factory.warehouses.map(warehouse => warehouse.id)));
+      const matching = store.getStockInventory().filter(stock => accessibleWarehouses.has(stock.warehouseId) &&
+        stock.sku === sku && (!warehouseId || warehouseId === stock.warehouseId) && (!stockId || stockId === stock.id));
+      if (matching.length !== 1) {
+        return res.status(400).json({ success: false, error: { message: 'Select a specific accessible lot and bin.' } });
+      }
       const result = store.issueStockToLine({
         sku,
-        warehouseId,
+        warehouseId: matching[0].warehouseId,
+        stockId: matching[0].id,
         quantity: Number(quantity),
         targetLine,
         referenceDoc: referenceDoc || 'LINE-REQUISITION-SLIP',

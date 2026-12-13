@@ -15,6 +15,7 @@ export const SYSTEM_PERMISSIONS = {
   MANAGE_BUYERS: 'buyers:manage',
   MANAGE_STYLES: 'styles:manage',
   MANAGE_TECHPACKS: 'techpacks:manage',
+  VIEW_COSTING: 'costing:view',
   MANAGE_COSTING: 'costing:manage',
   APPROVE_COSTING: 'costing:approve',
   MANAGE_ORDERS: 'orders:manage',
@@ -45,6 +46,7 @@ export const SYSTEM_PERMISSIONS = {
   // Shipment, HR, Finance, Maintenance
   APPROVE_SHIPMENT: 'shipment:approve',
   MANAGE_HR: 'hr:manage',
+  VIEW_FINANCE: 'finance:view',
   MANAGE_FINANCE: 'finance:manage',
   MANAGE_MAINTENANCE: 'maintenance:manage',
   VIEW_EXECUTIVE_DASHBOARD: 'analytics:management'
@@ -81,9 +83,11 @@ export const PREDEFINED_ROLES: RoleConfig[] = [
     code: 'MANAGEMENT',
     description: 'C-Level and Director view for KPIs, order profitability, efficiency, and compliance',
     permissions: [
+      SYSTEM_PERMISSIONS.VIEW_FINANCE,
       SYSTEM_PERMISSIONS.VIEW_ORGANIZATION,
       SYSTEM_PERMISSIONS.VIEW_AUDIT_LOGS,
       SYSTEM_PERMISSIONS.VIEW_EXECUTIVE_DASHBOARD,
+      SYSTEM_PERMISSIONS.VIEW_COSTING,
       SYSTEM_PERMISSIONS.APPROVE_COSTING,
       SYSTEM_PERMISSIONS.APPROVE_ORDERS,
       SYSTEM_PERMISSIONS.APPROVE_SHIPMENT
@@ -98,6 +102,7 @@ export const PREDEFINED_ROLES: RoleConfig[] = [
       SYSTEM_PERMISSIONS.MANAGE_BUYERS,
       SYSTEM_PERMISSIONS.MANAGE_STYLES,
       SYSTEM_PERMISSIONS.MANAGE_TECHPACKS,
+      SYSTEM_PERMISSIONS.VIEW_COSTING,
       SYSTEM_PERMISSIONS.MANAGE_COSTING,
       SYSTEM_PERMISSIONS.MANAGE_ORDERS
     ]
@@ -193,6 +198,7 @@ export const PREDEFINED_ROLES: RoleConfig[] = [
     description: 'Tracks production costs, order profitability, payables, and receivables',
     permissions: [
       SYSTEM_PERMISSIONS.VIEW_ORGANIZATION,
+      SYSTEM_PERMISSIONS.VIEW_FINANCE,
       SYSTEM_PERMISSIONS.MANAGE_FINANCE,
       SYSTEM_PERMISSIONS.APPROVE_COSTING
     ]

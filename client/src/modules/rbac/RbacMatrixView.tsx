@@ -15,7 +15,10 @@ export const RbacMatrixView: React.FC<RbacMatrixViewProps> = ({ currentUser, onS
   useEffect(() => {
     const fetchRoles = async () => {
       try {
-        const res = await fetch('/api/v1/auth/roles');
+        const token = localStorage.getItem('garment_access_token');
+        const res = await fetch('/api/v1/auth/roles', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
         const json = await res.json();
         if (json.success && json.data) {
           setRoles(json.data);

@@ -68,7 +68,7 @@ async function runPhase2Tests() {
   const merchToken = loginRes.body.data?.accessToken;
 
   // 2. Fetch Export Buyers List
-  const buyersRes = await makeRequest('GET', '/api/v1/buyers');
+  const buyersRes = await makeRequest('GET', '/api/v1/buyers', null, merchToken);
   assert(
     buyersRes.status === 200 && buyersRes.body.data.some((b: any) => b.code === 'HM-EU'),
     'Buyer catalog returns global export buyers (H&M, Zara, Target)'
@@ -95,7 +95,7 @@ async function runPhase2Tests() {
   assert(createBuyerRes.status === 201 && createBuyerRes.body.data.code === 'M&S-UK', 'Merchandiser creates new buyer profile with contact & LC terms');
 
   // 4. Fetch Styles with Multi-Version Tech Packs
-  const stylesRes = await makeRequest('GET', '/api/v1/styles');
+  const stylesRes = await makeRequest('GET', '/api/v1/styles', null, merchToken);
   const poloStyle = stylesRes.body.data.find((s: any) => s.styleNumber === 'TSH-2026-001');
   assert(
     stylesRes.status === 200 && poloStyle.techPackVersions.length >= 2,
@@ -111,7 +111,7 @@ async function runPhase2Tests() {
   );
 
   // 6. Pre-Costing Sheet Calculation & Margin Controls
-  const costingRes = await makeRequest('GET', '/api/v1/costing');
+  const costingRes = await makeRequest('GET', '/api/v1/costing', null, merchToken);
   const poloCosting = costingRes.body.data.find((c: any) => c.styleNumber === 'TSH-2026-001');
   assert(
     costingRes.status === 200 && poloCosting.totalCostUsd === 6.50 && poloCosting.profitMarginUsd === 1.50,
@@ -138,11 +138,13 @@ async function runPhase2Tests() {
     'POST',
     '/api/v1/orders/po',
     {
-      poNumber: 'PO-2026-003',
+      poNumber: 'PO-INTEGRATION-001',
       buyerId: poloStyle.buyerId,
       styleId: poloStyle.id,
       unitPriceUsd: 8.50,
       exFactoryDeliveryDate: '2026-12-15',
+      materials: [{ sku: 'FAB-PIQUE-185', itemType: 'FABRIC', itemName: 'Pique', unit: 'KG',
+        consumptionPerPiece: 0.85, wastagePercent: 5 }],
       colorSizeBreakdown: [
         { color: 'Navy Blue', size: 'M', quantity: 2000 },
         { color: 'Navy Blue', size: 'L', quantity: 2000 },
@@ -160,7 +162,7 @@ async function runPhase2Tests() {
   const newPO = createPORes.body.data;
   const fabricBOM = newPO.bom.find((b: any) => b.itemType === 'FABRIC');
   assert(
-    fabricBOM && fabricBOM.totalRequiredQty > 0 && typeof fabricBOM.shortageQty === 'number',
+    fabricBOM && fabricBOM.totalRequiredQty === 4462.5 && fabricBOM.allocatedStockQty === 0 && typeof fabricBOM.shortageQty === 'number',
     'Automatic BOM & MRP calculation computes total required fabric and shortage'
   );
 
@@ -172,6 +174,42 @@ async function runPhase2Tests() {
     merchToken
   );
   assert(updateStatusRes.status === 200 && updateStatusRes.body.data.status === 'IN_PRODUCTION', 'PO transitions to IN_PRODUCTION workflow state');
+
+  const factoryId = newPO.factoryId;
+  const sampleRow = {
+    row: 2, poNumber: 'IMPORT-TEST-01', buyerCode: 'HM-EU', styleNumber: poloStyle.styleNumber,
+    exFactoryDeliveryDate: '2027-02-01', unitPriceUsd: 8.25, color: poloStyle.availableColors[0],
+    size: poloStyle.availableSizes[0], quantity: 100
+  };
+  const validRows = [sampleRow, { ...sampleRow, row: 4, size: poloStyle.availableSizes[1], quantity: 150 }];
+  const preview = await makeRequest('POST', '/api/v1/orders/po/import', { factoryId, mode: 'preview', rows: validRows }, merchToken);
+  const allBefore = await makeRequest('GET', '/api/v1/orders/po', null, merchToken);
+  assert(preview.status === 200 && preview.body.data.orders[0].orderQuantity === 250 &&
+    !allBefore.body.data.some((order: any) => order.poNumber === sampleRow.poNumber),
+    'Excel import groups color and size variants and preview makes no writes');
+
+  const badRow = { ...sampleRow, row: 7, poNumber: 'IMPORT-TEST-02', size: 'UNKNOWN-SIZE' };
+  const invalidImport = await makeRequest('POST', '/api/v1/orders/po/import',
+    { factoryId, mode: 'save', rows: [...validRows, badRow] }, merchToken);
+  const afterError = await makeRequest('GET', '/api/v1/orders/po', null, merchToken);
+  assert(invalidImport.status === 422 && invalidImport.body.data.errors[0].row === 7 &&
+    !afterError.body.data.some((order: any) => order.poNumber === sampleRow.poNumber),
+    'An invalid row rejects the whole batch and reports the source row number');
+
+  const saved = await makeRequest('POST', '/api/v1/orders/po/import', { factoryId, mode: 'save', rows: validRows }, merchToken);
+  const retry = await makeRequest('POST', '/api/v1/orders/po/import', { factoryId, mode: 'save', rows: validRows }, merchToken);
+  assert(saved.status === 201 && saved.body.data.orders[0].status === 'DRAFT' &&
+    saved.body.data.orders[0].totalOrderValueUsd === 2062.5 && retry.status === 422,
+    'A successful import saves drafts once and rejects duplicate retries');
+
+  const storeLogin = await makeRequest('POST', '/api/v1/auth/login', {
+    email: 'store@garmenterp.com', password: 'Store123!'
+  });
+  const denied = await makeRequest('POST', '/api/v1/orders/po/import',
+    { factoryId, mode: 'preview', rows: validRows }, storeLogin.body.data?.accessToken);
+  const factoryDenied = await makeRequest('POST', '/api/v1/orders/po/import',
+    { factoryId: 'UNASSIGNED', mode: 'preview', rows: validRows }, merchToken);
+  assert(denied.status === 403 && factoryDenied.status === 404, 'Import checks order permissions and factory scope');
 
   console.log(`\n========================================`);
   console.log(`Phase 2 Test Summary: ${passed} Passed, ${failed} Failed`);

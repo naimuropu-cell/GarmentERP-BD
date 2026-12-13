@@ -7,15 +7,19 @@ import {
 } from 'lucide-react';
 import { SewingLineSummary, SewingHourlyOutput } from '../../types/production';
 
-export const SewingView: React.FC = () => {
+import { emptySetup, productionPath } from './productionSetup';
+
+export const SewingView: React.FC<{ factoryId: string; canSew: boolean }> = ({ factoryId, canSew }) => {
+  const [setup, setSetup] = useState(emptySetup);
   const [lineSummaries, setLineSummaries] = useState<SewingLineSummary[]>([]);
   const [hourlyLogs, setHourlyLogs] = useState<SewingHourlyOutput[]>([]);
-  const [selectedLineId, setSelectedLineId] = useState<string>('line-sew-01');
+  const [selectedLineId, setSelectedLineId] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
   // Modal State
   const [showLogModal, setShowLogModal] = useState(false);
-  const [modalLineId, setModalLineId] = useState('line-sew-01');
+  const [modalLineId, setModalLineId] = useState('');
+  const [poNumber, setPoNumber] = useState('');
   const [hourSlot, setHourSlot] = useState('14:00 - 15:00');
   const [targetQty, setTargetQty] = useState(120);
   const [actualQty, setActualQty] = useState(122);
@@ -29,12 +33,17 @@ export const SewingView: React.FC = () => {
       const token = localStorage.getItem('garment_access_token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
-      const [summaryRes, logsRes] = await Promise.all([
-        fetch('/api/v1/production/sewing/lines-summary', { headers }).then(r => r.json()),
-        fetch('/api/v1/production/sewing/hourly', { headers }).then(r => r.json())
+      const [setupRes, summaryRes, logsRes] = await Promise.all([
+        fetch(productionPath(factoryId, 'setup'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'sewing/lines-summary'), { headers }).then(r => r.json()),
+        fetch(productionPath(factoryId, 'sewing/hourly'), { headers }).then(r => r.json())
       ]);
 
-      if (summaryRes.success) setLineSummaries(summaryRes.data);
+      if (setupRes.success) setSetup(setupRes.data);
+      if (summaryRes.success) {
+        setLineSummaries(summaryRes.data);
+        setSelectedLineId(current => current || summaryRes.data[0]?.lineId || '');
+      }
       if (logsRes.success) setHourlyLogs(logsRes.data);
     } catch (err) {
       console.error('Failed to load sewing floor data', err);
@@ -45,15 +54,14 @@ export const SewingView: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [factoryId]);
 
   const handleRecordHourly = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const token = localStorage.getItem('garment_access_token');
-      const lineObj = lineSummaries.find(l => l.lineId === modalLineId);
 
-      const res = await fetch('/api/v1/production/sewing/hourly', {
+      const res = await fetch(productionPath(factoryId, 'sewing/hourly'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -61,10 +69,8 @@ export const SewingView: React.FC = () => {
         },
         body: JSON.stringify({
           lineId: modalLineId,
-          lineNumber: lineObj?.lineNumber || 'Sewing Line 01',
           hourSlot,
-          styleNumber: lineObj?.currentStyle || 'TSH-2026-001',
-          poNumber: lineObj?.currentPo || 'PO-2026-001',
+          poNumber,
           targetQty: Number(targetQty),
           actualQty: Number(actualQty),
           rejectedQty: Number(rejectedQty),
@@ -108,12 +114,17 @@ export const SewingView: React.FC = () => {
             Sewing Floor Real-Time Output & Line Balancing
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Real-time monitoring across Sewing Lines 01 to 04, SMV target allocation, hourly efficiency & bottleneck detection.
+            View the selected factory’s sewing lines and record hourly output.
           </p>
         </div>
 
         <button
-          onClick={() => setShowLogModal(true)}
+          onClick={() => {
+            setModalLineId(selectedLine?.lineId ?? '');
+            setPoNumber(setup.orders.find(order => order.poNumber === selectedLine?.currentPo)?.poNumber ?? '');
+            setShowLogModal(true);
+          }}
+          disabled={!canSew || !lineSummaries.length || !setup.orders.length}
           className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow-lg shadow-emerald-600/20 transition cursor-pointer shrink-0"
         >
           <Plus className="h-4 w-4" />
@@ -121,17 +132,20 @@ export const SewingView: React.FC = () => {
         </button>
       </div>
 
-      {/* 4 Lines Topology Cards */}
+      {!lineSummaries.length && <p className="text-sm text-slate-600">No active sewing lines in this factory.</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {lineSummaries.map((line) => {
           const isSelected = line.lineId === selectedLineId;
           const isHighEff = line.overallEfficiencyPercent >= 90;
 
           return (
-            <div
+            <button
+              type="button"
+              aria-label={line.lineNumber}
+              aria-pressed={isSelected}
               key={line.lineId}
               onClick={() => setSelectedLineId(line.lineId)}
-              className={`p-4 rounded-xl border transition cursor-pointer flex flex-col justify-between space-y-3 ${
+              className={`p-4 text-left rounded-xl border transition cursor-pointer flex flex-col justify-between space-y-3 ${
                 isSelected
                   ? 'bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/30'
                   : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
@@ -141,7 +155,7 @@ export const SewingView: React.FC = () => {
                 <div className="flex items-start justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-white">{line.lineNumber.split('(')[0]}</h3>
-                    <div className="text-xs text-emerald-400 font-medium">({line.lineNumber.split('(')[1]?.replace(')', '') || 'Knitwear'}</div>
+                    <div className="text-xs text-emerald-400 font-medium">({line.lineNumber.split('(')[1]?.replace(')', '') || ''}</div>
                   </div>
                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
                     isHighEff 
@@ -168,7 +182,7 @@ export const SewingView: React.FC = () => {
                 <span>{line.operatorCount} Ops / {line.helperCount} Hlprs</span>
                 <span className="font-mono text-slate-300">SMV: {line.smv}m</span>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -291,10 +305,13 @@ export const SewingView: React.FC = () => {
                 <div>
                   <label className="text-xs font-medium text-slate-300">Production Line</label>
                   <select
+                    aria-label="Production line"
+                    required
                     value={modalLineId}
                     onChange={(e) => setModalLineId(e.target.value)}
                     className="mt-1 w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white focus:outline-none focus:border-emerald-500"
                   >
+                    <option value="">Select a line</option>
                     {lineSummaries.map(l => (
                       <option key={l.lineId} value={l.lineId}>{l.lineNumber}</option>
                     ))}
@@ -317,6 +334,14 @@ export const SewingView: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              <label className="block text-xs font-medium text-slate-300">Buyer PO
+                <select required value={poNumber} onChange={e => setPoNumber(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white">
+                  <option value="">Select a buyer PO</option>
+                  {setup.orders.map(order => <option key={order.id} value={order.poNumber}>{order.poNumber} · {order.styleNumber}</option>)}
+                </select>
+              </label>
 
               <div className="grid grid-cols-3 gap-3">
                 <div>

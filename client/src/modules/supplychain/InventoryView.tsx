@@ -93,6 +93,7 @@ export const InventoryView: React.FC = () => {
         },
         body: JSON.stringify({
           sku: selectedStock.sku,
+          stockId: selectedStock.id,
           warehouseId: selectedStock.warehouseId,
           quantity: Number(issueQty),
           targetLine,
