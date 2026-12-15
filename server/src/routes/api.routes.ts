@@ -63,6 +63,7 @@ router.get(
 // 4. Phase 2: Merchandising & Commercial Routes
 // ==========================================
 import { MerchandisingController } from '../modules/merchandising/merchandising.controller';
+import { MaterialReadinessController } from '../modules/merchandising/materialReadiness.controller';
 
 // Buyers
 router.get('/buyers', MerchandisingController.getBuyers);
@@ -98,6 +99,15 @@ router.put(
 // Buyer Purchase Orders & BOM / MRP
 router.get('/orders/po', MerchandisingController.getPurchaseOrders);
 router.get('/orders/po/:id', MerchandisingController.getPurchaseOrderById);
+router.get('/orders/po/:id/material-readiness', MaterialReadinessController.get);
+router.post('/orders/po/:id/materials', requirePermission(SYSTEM_PERMISSIONS.MANAGE_ORDERS), MaterialReadinessController.addMaterial);
+router.put('/orders/po/:id/materials/:materialId/sku', requirePermission(SYSTEM_PERMISSIONS.MANAGE_ORDERS), MaterialReadinessController.linkSku);
+router.put('/orders/po/:id/material-reservations/:reservationId', requirePermission(SYSTEM_PERMISSIONS.MANAGE_INVENTORY), MaterialReadinessController.reserve);
+router.put('/orders/po/:id/material-reservations/:reservationId/release', requirePermission(SYSTEM_PERMISSIONS.MANAGE_INVENTORY), MaterialReadinessController.release);
+router.put('/orders/po/:id/material-reservations/:reservationId/issues/:requestId',
+  requirePermission(SYSTEM_PERMISSIONS.ISSUE_STOCK), MaterialReadinessController.issue);
+router.put('/orders/po/:id/material-reservations/:reservationId/issues/:issueId/returns/:requestId',
+  requirePermission(SYSTEM_PERMISSIONS.ISSUE_STOCK), MaterialReadinessController.receiveReturn);
 router.post(
   '/orders/po',
   requirePermission(SYSTEM_PERMISSIONS.MANAGE_ORDERS),

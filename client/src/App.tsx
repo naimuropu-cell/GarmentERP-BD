@@ -157,7 +157,10 @@ export const App: React.FC = () => {
               )}
 
               {currentTab === 'orders' && (
-                <PurchaseOrderView key={selectedFactoryId} factoryId={selectedFactoryId} factoryName={selectedFactoryName} canManageOrders={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('orders:manage')} />
+                <PurchaseOrderView key={selectedFactoryId} factoryId={selectedFactoryId} factoryName={selectedFactoryName}
+                  canManageOrders={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('orders:manage')}
+                  canReserveMaterials={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('inventory:manage')}
+                  canMoveMaterials={currentUser.role.code === 'SUPER_ADMIN' || currentUser.role.permissions.includes('inventory:issue')} />
               )}
 
               {currentTab === 'costing' && (

@@ -7,17 +7,20 @@ import { api } from '../../services/api';
 import { BuyerPurchaseOrder, POStatus } from '../../types/merchandising';
 import { exportToCsv } from '../../utils/exportCsv';
 import { ImportPurchaseOrders } from './ImportPurchaseOrders';
+import { MaterialReadiness } from './MaterialReadiness';
 import { NewPurchaseOrder } from './NewPurchaseOrder';
 import { OrderFollowUp } from './OrderFollowUp';
 import { getOrderFormatters, isOpenOrder, orderStatuses } from './orderPresentation';
 
 interface PurchaseOrderViewProps {
   canManageOrders: boolean;
+  canReserveMaterials: boolean;
+  canMoveMaterials: boolean;
   factoryId: string;
   factoryName?: string;
 }
 
-export function PurchaseOrderView({ canManageOrders, factoryId, factoryName }: PurchaseOrderViewProps) {
+export function PurchaseOrderView({ canManageOrders, canReserveMaterials, canMoveMaterials, factoryId, factoryName }: PurchaseOrderViewProps) {
   const { language } = useLanguage();
   const toast = useToast();
   const label = (en: string, bn: string) => language === 'bn' ? bn : en;
@@ -81,7 +84,7 @@ export function PurchaseOrderView({ canManageOrders, factoryId, factoryName }: P
     [order.poNumber, order.buyerName, order.styleNumber, order.styleName].some(value => value.toLowerCase().includes(query)));
   const selected = filtered.find(order => order.id === selectedId) ?? filtered[0];
   const open = orders.filter(isOpenOrder);
-  const shortages = open.filter(order => order.bom.some(item => item.shortageQty > 0)).length;
+  const missingMaterials = open.filter(order => !order.bom.length).length;
 
   const exportVisible = () => {
     const headers = ['PO Number', 'Buyer', 'Style', 'Total Qty', 'Unit Price USD', 'Total Revenue USD', 'Ex-factory Date', 'Status'];
@@ -94,7 +97,7 @@ export function PurchaseOrderView({ canManageOrders, factoryId, factoryName }: P
   const sections = [
     ['followUp', label('Follow-up', 'ফলো-আপ')],
     ['quantities', label('Color & size', 'রং ও সাইজ')],
-    ['materials', label('Materials', 'উপকরণ')]
+    ['materials', label('Material readiness', 'উপকরণের প্রস্তুতি')]
   ] as const;
 
   return (
@@ -118,7 +121,7 @@ export function PurchaseOrderView({ canManageOrders, factoryId, factoryName }: P
       {result === 'ready' && orders.length > 0 && <dl className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-3 sm:gap-3">
         <Metric label={label('Open orders', 'চলমান অর্ডার')} value={display.number(open.length)} icon={<Layers3 />} tone="info" />
         <Metric label={label('In production', 'উৎপাদনে')} value={display.number(orders.filter(order => order.status === 'IN_PRODUCTION').length)} icon={<Package />} tone="success" />
-        <Metric label={label('Orders with shortages', 'উপকরণে ঘাটতি থাকা অর্ডার')} value={display.number(shortages)} tone={shortages ? 'warning' : 'neutral'} />
+        <Metric label={label('Orders missing a BOM', 'বিওএম ছাড়া অর্ডার')} value={display.number(missingMaterials)} tone={missingMaterials ? 'warning' : 'neutral'} />
       </dl>}
 
       {result === 'loading' ? <div className="work-panel"><WorkState title={label('Loading orders…', 'অর্ডার লোড হচ্ছে…')} loading /></div> :
@@ -214,19 +217,13 @@ export function PurchaseOrderView({ canManageOrders, factoryId, factoryName }: P
                 </tr>)}</tbody>
               </table></div>
             </section>}
-            {section === 'materials' && <section className="work-panel overflow-hidden">
-              <h3 className="p-4 text-sm font-extrabold">{label('Material requirements', 'উপকরণের প্রয়োজন')}</h3>
-              {!selected.bom.length ? <WorkState title={label('No bill of materials yet', 'বিওএম যোগ করা হয়নি')} /> :
-                <div className="overflow-x-auto"><table className="work-table min-w-[480px]">
-                  <thead><tr>{[label('Material', 'উপকরণ'), label('Required', 'প্রয়োজন'), label('Available', 'মজুত'), label('Shortage', 'ঘাটতি')].map(title => <th key={title} scope="col">{title}</th>)}</tr></thead>
-                  <tbody>{selected.bom.map(item => <tr key={item.id}>
-                    <td><p className="font-semibold">{item.itemName}</p><p className="mt-0.5 text-xs text-slate-600">{item.specification}</p></td>
-                    <td className="tabular-nums">{display.number(item.totalRequiredQty)} {item.unit}</td>
-                    <td className="tabular-nums">{display.number(item.availableStockQty)} {item.unit}</td>
-                    <td><StatusBadge tone={item.shortageQty ? 'warning' : 'success'}>{display.number(item.shortageQty)} {item.unit}</StatusBadge></td>
-                  </tr>)}</tbody>
-                </table></div>}
-            </section>}
+            {section === 'materials' && <MaterialReadiness key={selected.id} orderId={selected.id}
+              canManageOrders={canManageOrders} canReserveMaterials={canReserveMaterials}
+              canMoveMaterials={canMoveMaterials}
+              onMaterialsChange={async id => {
+                const response = await api.request<BuyerPurchaseOrder>(`/orders/po/${encodeURIComponent(id)}`);
+                if (response.success && response.data) updateOrder(response.data);
+              }} />}
           </div>}
         </div>}
     </div>

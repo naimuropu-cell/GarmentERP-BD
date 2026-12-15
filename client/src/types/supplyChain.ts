@@ -120,12 +120,14 @@ export interface StockItem {
 export interface StockTransaction {
   id: string;
   transactionNumber: string;
-  type: 'RECEIVE_GRN' | 'ISSUE_TO_LINE' | 'TRANSFER' | 'ADJUSTMENT' | 'RETURN_SUPPLIER';
+  type: 'RECEIVE_GRN' | 'ISSUE_TO_LINE' | 'RETURN_FROM_LINE' | 'TRANSFER' | 'ADJUSTMENT' | 'RETURN_SUPPLIER';
   sku: string;
   itemName: string;
   fromWarehouse?: string;
   toWarehouse?: string;
   targetLine?: string;
+  sourceLine?: string;
+  materialMovement?: { lotNumber: string; binCode: string };
   quantity: number;
   unit: string;
   referenceDoc: string;

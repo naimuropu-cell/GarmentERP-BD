@@ -117,16 +117,46 @@ export interface StockItem {
   updatedAt: string;
 }
 
+export interface MaterialReservation {
+  id: string;
+  orderId: string;
+  materialId: string;
+  stockId: string;
+  warehouseName: string;
+  lotNumber: string;
+  binCode: string;
+  shadeBand?: string;
+  quantity: number;
+  reservedAt: string;
+  reservedBy: string;
+  releasedAt?: string;
+  releasedBy?: string;
+  releasedQty?: number;
+}
+
+export interface MaterialMovementLink {
+  requestId: string;
+  orderId: string;
+  reservationId: string;
+  stockId: string;
+  lotNumber: string;
+  binCode: string;
+  lineId: string;
+  issueId?: string;
+}
+
 export interface StockTransaction {
   id: string;
   transactionNumber: string;
-  type: 'RECEIVE_GRN' | 'ISSUE_TO_LINE' | 'TRANSFER' | 'ADJUSTMENT' | 'RETURN_SUPPLIER';
+  type: 'RECEIVE_GRN' | 'ISSUE_TO_LINE' | 'RETURN_FROM_LINE' | 'TRANSFER' | 'ADJUSTMENT' | 'RETURN_SUPPLIER';
   sku: string;
   itemName: string;
   warehouseId?: string;
   fromWarehouse?: string;
   toWarehouse?: string;
   targetLine?: string;
+  sourceLine?: string;
+  materialMovement?: MaterialMovementLink;
   quantity: number;
   unit: string;
   referenceDoc: string; // e.g. 'GRN-2026-001' or 'REQ-SEW-LINE-01'

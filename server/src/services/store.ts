@@ -18,6 +18,7 @@ import {
   PurchaseRequisition,
   SupplierPurchaseOrder,
   GoodsReceivedNote,
+  MaterialReservation,
   StockItem,
   StockTransaction
 } from '../types/supplyChain';
@@ -166,6 +167,7 @@ export class SystemStore {
   private supplierPurchaseOrders: SupplierPurchaseOrder[] = [];
   private grns: GoodsReceivedNote[] = [];
   private stockInventory: StockItem[] = [];
+  private materialReservations: MaterialReservation[] = [];
   private stockTransactions: StockTransaction[] = [];
   private relaxations: FabricRelaxationRecord[] = [];
   private cutOrders: CutOrder[] = [];
@@ -695,6 +697,7 @@ export class SystemStore {
         bom: [
           {
             id: 'bom-1',
+            sku: 'FAB-CTN-PIQUE-185',
             itemType: 'FABRIC',
             itemName: '100% Cotton Pique 185 GSM (Black & White)',
             specification: 'Honey-comb knit, 28/1 Ne compact',
@@ -709,6 +712,7 @@ export class SystemStore {
           },
           {
             id: 'bom-2',
+            sku: 'TRM-LBL-HM-MAIN',
             itemType: 'TRIM',
             itemName: 'Main Woven Brand Label (H&M Basic)',
             specification: 'Damask weave 45mm x 20mm',
@@ -723,6 +727,7 @@ export class SystemStore {
           },
           {
             id: 'bom-3',
+            sku: 'TRM-BTN-HORN-18L',
             itemType: 'ACCESSORY',
             itemName: '18L 2-Hole Horn Pearl Button',
             specification: 'Laser engraved H&M logo',
@@ -737,6 +742,7 @@ export class SystemStore {
           },
           {
             id: 'bom-4',
+            sku: 'PKG-POLY-LDPE',
             itemType: 'PACKAGING',
             itemName: 'Individual Polybag (Recycled LDPE)',
             specification: 'Self-adhesive seal with suffocation warning',
@@ -781,6 +787,7 @@ export class SystemStore {
         bom: [
           {
             id: 'bom-h1',
+            sku: 'FAB-FLEECE-320',
             itemType: 'FABRIC',
             itemName: '80/20 Cotton/Poly 320 GSM Brushed Fleece',
             specification: 'Heather Grey & Jet Black',
@@ -2303,6 +2310,46 @@ export class SystemStore {
   // 5. Stock Inventory & Negative Stock Prevention
   public getStockInventory(): StockItem[] {
     return this.stockInventory;
+  }
+
+  public getMaterialReservations(orderId: string): MaterialReservation[] {
+    return this.materialReservations.filter(reservation => reservation.orderId === orderId);
+  }
+
+  public reserveMaterial(stock: StockItem, reservation: MaterialReservation) {
+    stock.availableQty = Number((stock.availableQty - reservation.quantity).toPrecision(15));
+    stock.reservedQty = Number((stock.reservedQty + reservation.quantity).toPrecision(15));
+    stock.updatedAt = reservation.reservedAt;
+    this.materialReservations.push(reservation);
+  }
+
+  public releaseMaterial(stock: StockItem, reservation: MaterialReservation, quantity: number, actor: string, timestamp: string) {
+    stock.availableQty = Number((stock.availableQty + quantity).toPrecision(15));
+    stock.reservedQty = Number((stock.reservedQty - quantity).toPrecision(15));
+    stock.updatedAt = timestamp;
+    reservation.releasedQty = quantity;
+    reservation.releasedAt = timestamp;
+    reservation.releasedBy = actor;
+  }
+
+  public getMaterialMovements(orderId: string) {
+    return this.stockTransactions.flatMap(transaction => {
+      const link = transaction.materialMovement;
+      return link?.orderId === orderId ? [{ ...transaction, ...link }] : [];
+    });
+  }
+
+  public recordMaterialMovement(stock: StockItem, transaction: StockTransaction & { type: 'ISSUE_TO_LINE' | 'RETURN_FROM_LINE' }) {
+    const { quantity, timestamp } = transaction;
+    if (transaction.type === 'ISSUE_TO_LINE') {
+      stock.reservedQty = Number((stock.reservedQty - quantity).toPrecision(15));
+      stock.totalQty = Number((stock.totalQty - quantity).toPrecision(15));
+    } else {
+      stock.availableQty = Number((stock.availableQty + quantity).toPrecision(15));
+      stock.totalQty = Number((stock.totalQty + quantity).toPrecision(15));
+    }
+    stock.updatedAt = timestamp;
+    this.stockTransactions.unshift(transaction);
   }
 
   public getStockTransactions(limit: number = 50): StockTransaction[] {

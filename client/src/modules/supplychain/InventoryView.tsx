@@ -405,6 +405,10 @@ export const InventoryView: React.FC = () => {
                         → {tx.toWarehouse}
                       </span>
                     )}
+                    {tx.materialMovement && <p className="mt-1 text-slate-400">
+                      {[tx.sourceLine ?? tx.fromWarehouse, tx.materialMovement.lotNumber, tx.materialMovement.binCode]
+                        .filter(Boolean).join(' · ')}
+                    </p>}
                   </td>
                   <td className="p-2.5 text-right font-mono font-bold text-white">
                     {tx.type === 'ISSUE_TO_LINE' ? `-${tx.quantity}` : `+${tx.quantity}`} {tx.unit}

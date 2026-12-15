@@ -1,5 +1,6 @@
 process.env.NODE_ENV = 'test';
 import http from 'http';
+import { randomUUID } from 'node:crypto';
 import app from '../index';
 
 const PORT = 5057;
@@ -156,6 +157,22 @@ async function runPhase3Tests() {
       'Dispatch Supplier Purchase Order (SPO) to Vendor'
     );
 
+    const readinessPath = '/api/v1/orders/po/po-2026-002/material-readiness';
+    const receipt = {
+      spoNumber: newSpoRes.body.data.spoNumber,
+      warehouseId: 'wh-savar-fabric',
+      items: [{ sku: 'FAB-FLEECE-320', itemName: 'Brushed Fleece', unit: 'KG', orderedQty: 7688,
+        receivedQty: 500, acceptedQty: 0, rejectedQty: 0, lotNumber: 'LOT-QC-HOLD', binCode: 'R-B2-04' }]
+    };
+    const pending = await makeRequest('POST', '/api/v1/grn', {
+      ...receipt, grnNumber: 'GRN-QC-HOLD', qcInspectionStatus: 'PENDING_QC'
+    }, adminToken);
+    const beforeQC = (await makeRequest('GET', readinessPath, null, adminToken)).body.data.materials[0];
+    const thisSupplierDue = beforeQC.supplierDue.find((due: any) => due.spoNumber === receipt.spoNumber);
+    assert(pending.status === 201 && beforeQC.qcHoldQty === 500 && beforeQC.availableQty === 0 &&
+      thisSupplierDue.quantity === 7188 && beforeQC.lots.length === 0,
+      'Show linked inbound QC holds separately from supplier quantities still due and free stock');
+
     // 8. Record Goods Received Note (GRN) Inbound
     const grnRes = await makeRequest('POST', '/api/v1/grn', {
       grnNumber: `GRN-TEST-${Date.now()}`,
@@ -229,6 +246,119 @@ async function runPhase3Tests() {
       txListRes.status === 200 && txListRes.body.data.length >= 2,
       'Audit Tamper-Evident Multi-Warehouse Stock Transaction Ledger'
     );
+
+    const storeLogin = await makeRequest('POST', '/api/v1/auth/login', {
+      email: 'store@garmenterp.com', password: 'Store123!'
+    });
+    const merchLogin = await makeRequest('POST', '/api/v1/auth/login', {
+      email: 'merchandiser@garmenterp.com', password: 'Merch123!'
+    });
+    const storeToken = storeLogin.body.data.accessToken;
+    const merchToken = merchLogin.body.data.accessToken;
+    const source = '/api/v1/orders/po/po-2026-002';
+    const orderInput = {
+      buyerId: 'buy-target-03', styleId: 'stl-hoodie-02', unitPriceUsd: 14.5, exFactoryDeliveryDate: '2027-02-01',
+      colorSizeBreakdown: [{ color: 'Grey', size: 'M', quantity: 1000 }]
+    };
+    const newOrder = await makeRequest('POST', '/api/v1/orders/po', {
+      ...orderInput, poNumber: 'PO-RESERVATION-COMPETITOR', factoryId: 'fac-dhaka-01'
+    }, merchToken);
+    const competitor = `/api/v1/orders/po/${newOrder.body.data.id}`;
+    const material = { itemName: 'Brushed Fleece', sku: 'FAB-FLEECE-320', itemType: 'FABRIC', unit: 'KG', totalRequiredQty: 6000 };
+    const added = await makeRequest('POST', competitor + '/materials', material, merchToken);
+    const competitorMaterial = added.body.data.materials[0];
+    const duplicate = await makeRequest('POST', competitor + '/materials', material, merchToken);
+    assert(added.status === 201 && competitorMaterial.requiredQty === 6000 && duplicate.status === 409,
+      'Merchandiser adds a BOM requirement to an existing order and duplicate SKU/unit is rejected');
+
+    const outsideOrder = await makeRequest('POST', '/api/v1/orders/po', {
+      ...orderInput, poNumber: 'PO-RESERVATION-OTHER-FACTORY', factoryId: 'fac-gazipur-02'
+    }, adminToken);
+    const outside = `/api/v1/orders/po/${outsideOrder.body.data.id}`;
+    const outsideBOM = await makeRequest('POST', outside + '/materials', material, adminToken);
+    const options = { materialId: 'bom-h1', stockId: fleeceStock.id, quantity: 6000 };
+    const outsideRead = await makeRequest('GET', outside + '/material-readiness', null, storeToken);
+    const outsideWrite = await makeRequest('PUT', outside + '/material-reservations/' + randomUUID(),
+      { ...options, materialId: outsideBOM.body.data.materials[0].id }, adminToken);
+    const merchReserve = await makeRequest('PUT', source + '/material-reservations/' + randomUUID(), options, merchToken);
+    assert(outsideRead.status === 404 && outsideWrite.status === 404 && merchReserve.status === 403,
+      'Factory and inventory permissions protect readiness and lot reservations');
+
+    const paths = [source, competitor];
+    const reservationPaths = paths.map(path => path + '/material-reservations/' + randomUUID());
+    const requests = [options, { ...options, materialId: competitorMaterial.id }];
+    const attempts = await Promise.all(reservationPaths.map((path, index) => makeRequest('PUT', path, requests[index], storeToken)));
+    const winner = attempts.findIndex(response => response.status === 201);
+    const loser = 1 - winner;
+    assert(winner >= 0 && attempts[loser]?.status === 409, 'Concurrent orders cannot both reserve the same lot balance');
+    const retry = await makeRequest('PUT', reservationPaths[winner], requests[winner], storeToken);
+    const afterReserve = (await makeRequest('GET', paths[loser] + '/material-readiness', null, merchToken)).body.data.materials[0];
+    const stockAfter = (await makeRequest('GET', '/api/v1/inventory/stock', null, storeToken)).body.data
+      .find((stock: any) => stock.id === fleeceStock.id);
+    const blockedIssue = await makeRequest('POST', '/api/v1/inventory/transactions/issue', {
+      sku: material.sku, stockId: fleeceStock.id, quantity: 1189, targetLine: 'Cut Table 01'
+    }, storeToken);
+    assert(retry.status === 200 && stockAfter.availableQty === 1188 && stockAfter.reservedQty === 6000 &&
+      stockAfter.totalQty === 7188 && afterReserve.shortageQty === afterReserve.requiredQty - 1188 && blockedIssue.status === 400,
+      'Reservation retries are idempotent and competing orders see the live shortage while ordinary issue protects the hold');
+
+    const release = await makeRequest('PUT', reservationPaths[winner] + '/release', null, storeToken);
+    const releaseRetry = await makeRequest('PUT', reservationPaths[winner] + '/release', null, storeToken);
+    const reserveAfterRelease = await makeRequest('PUT', reservationPaths[loser], requests[loser], storeToken);
+    assert(release.status === 200 && release.body.data.materials[0].reservations[0].releasedBy &&
+      releaseRetry.body.data.materials[0].availableQty === 7188 && reserveAfterRelease.status === 201,
+      'Release records its actor, restores stock once and lets the competing PO reserve it');
+
+    const issuePath = reservationPaths[loser] + '/issues/' + randomUUID();
+    const issueInput = { lineId: 'line-cut-1', quantity: 600.125 };
+    const wrongLine = await makeRequest('PUT', issuePath, { ...issueInput, lineId: 'line-gazi-01' }, adminToken);
+    const unauthorizedIssue = await makeRequest('PUT', issuePath, issueInput, merchToken);
+    const overIssue = await makeRequest('PUT', issuePath, { ...issueInput, quantity: 6000.001 }, storeToken);
+    assert(wrongLine.status === 404 && unauthorizedIssue.status === 403 && overIssue.status === 409,
+      'Reserved issues require a same-factory production line, the inventory issue permission and sufficient reserved stock');
+
+    const committedIssue = await makeRequest('PUT', issuePath, issueInput, storeToken);
+    const issueRetry = await makeRequest('PUT', issuePath, issueInput, storeToken);
+    const issueConflict = await makeRequest('PUT', issuePath, { ...issueInput, quantity: 600 }, storeToken);
+    const afterIssue = committedIssue.body.data.materials[0];
+    const issued = afterIssue.reservations[0].issues[0];
+    const issueBalance = (await makeRequest('GET', '/api/v1/inventory/stock', null, storeToken)).body.data
+      .find((stock: any) => stock.id === fleeceStock.id);
+    assert(committedIssue.status === 201 && issueRetry.status === 200 && issueConflict.status === 409 &&
+      afterIssue.issuedQty === 600.125 && afterIssue.reservedQty === 5399.875 && afterIssue.availableQty === 1188 &&
+      afterIssue.remainingQty === afterIssue.requiredQty - 6000 && issued.lineName.includes('Cut Table 01') &&
+      issueBalance.totalQty === 6587.875 && issueBalance.reservedQty === 5399.875,
+      'Partial issue spends the reservation, preserves shortage coverage and records one same-factory line movement');
+
+    const returnBase = reservationPaths[loser] + '/issues/' + issued.id + '/returns/';
+    const returnPath = returnBase + randomUUID();
+    const wrongIssueReturn = await makeRequest('PUT', reservationPaths[winner] + '/issues/' + issued.id + '/returns/' + randomUUID(),
+      { quantity: 1 }, storeToken);
+    const firstReturn = await makeRequest('PUT', returnPath, { quantity: 50.125 }, storeToken);
+    const returnRetry = await makeRequest('PUT', returnPath, { quantity: 50.125 }, storeToken);
+    const returnTooMuch = await makeRequest('PUT', returnBase + randomUUID(), { quantity: 550.001 }, storeToken);
+    const afterReturn = firstReturn.body.data.materials[0];
+    assert(wrongIssueReturn.status === 404 && firstReturn.status === 201 && returnRetry.status === 200 && returnTooMuch.status === 409 &&
+      afterReturn.returnedQty === 50.125 && afterReturn.issuedQty === 550 && afterReturn.reservedQty === 5399.875 &&
+      afterReturn.availableQty === 1238.125 && afterReturn.remainingQty === afterReturn.requiredQty - 5949.875,
+      'Linked returns restore the original lot as free stock exactly once and reopen the PO requirement');
+
+    const competingReturns = await Promise.all([randomUUID(), randomUUID()]
+      .map(id => makeRequest('PUT', returnBase + id, { quantity: 500 }, storeToken)));
+    assert(competingReturns.filter(result => result.status === 201).length === 1 &&
+      competingReturns.filter(result => result.status === 409).length === 1, 'Concurrent returns cannot exceed the issued quantity');
+
+    const finalRelease = await makeRequest('PUT', reservationPaths[loser] + '/release', null, storeToken);
+    const finalMaterial = finalRelease.body.data.materials[0];
+    const finalStock = (await makeRequest('GET', '/api/v1/inventory/stock', null, storeToken)).body.data
+      .find((stock: any) => stock.id === fleeceStock.id);
+    const movements = (await makeRequest('GET', '/api/v1/inventory/transactions', null, storeToken)).body.data
+      .filter((tx: any) => tx.materialMovement?.reservationId === finalMaterial.reservations[0].id);
+    assert(finalRelease.status === 200 && finalMaterial.issuedQty === 50 && finalMaterial.reservedQty === 0 &&
+      finalMaterial.reservations[0].releasedQty === 5399.875 && finalStock.totalQty === 7138 && finalStock.availableQty === 7138 &&
+      movements.length === 3 && movements.filter((tx: any) => tx.type === 'RETURN_FROM_LINE')
+        .every((tx: any) => tx.materialMovement?.issueId === issued.id && tx.materialMovement?.stockId === fleeceStock.id),
+      'Release after production restores only unissued stock and the ledger links returns to their original issue and lot');
 
   } catch (error) {
     console.error('Test execution error:', error);
